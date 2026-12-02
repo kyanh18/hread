@@ -186,6 +186,14 @@ class KhoTruyen {
     this.hitomiNextOffset = 0;
     this.hitomiSubtitle = '';
     this._hitomiLoadingMore = false;
+    this.hitomiSearchTab = 'tags';
+    this.hitomiIncludeTags = [];
+    this.hitomiExcludeTags = [];
+    this.hitomiTagLimit = 20;
+    this.hitomiShowThumbs = true;
+    this.hitomiRecentTags = this.loadHitomiRecentTags();
+    this._hitomiTagSearchTimer = null;
+    this._hitomiTagAbort = null;
     this.gdriveClientId = localStorage.getItem('khotruyen_gdrive_client_id') || '';
     this.gdriveFolderName = localStorage.getItem('khotruyen_gdrive_folder_name') || 'KhoTruyen';
     this.gdriveAccessToken = null;
@@ -213,6 +221,18 @@ class KhoTruyen {
     this._lastTapY = 0;
     this._lastSwipeTime = 0;
     this._singleTapTimer = null;
+  }
+
+  loadHitomiRecentTags() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('khotruyen_hitomi_recent_tags') || '[]');
+      if (!Array.isArray(saved)) return [];
+      return saved
+        .filter((t) => t && typeof t.type === 'string' && typeof t.name === 'string')
+        .slice(0, 12);
+    } catch (e) {
+      return [];
+    }
   }
 
   loadLibraryPrefs() {
@@ -3200,6 +3220,22 @@ class KhoTruyen {
     this._hitomiLoadingMore = false;
     this.updateHitomiLoadMoreUI();
 
+    this.switchHitomiSearchTab('tags');
+    const tagSearchInput = document.getElementById('hitomi-tag-search-input');
+    if (tagSearchInput) tagSearchInput.value = '';
+    const sugBox = document.getElementById('hitomi-tag-suggestions');
+    if (sugBox) {
+      sugBox.style.display = 'none';
+      sugBox.innerHTML = '';
+    }
+    this.renderHitomiSelectedTags();
+    this.renderHitomiRecentTags();
+    this.setHitomiLimit(20);
+    const langSelect = document.getElementById('hitomi-lang-select');
+    if (langSelect) langSelect.value = 'english';
+    const thumbsToggle = document.getElementById('hitomi-show-thumbs-toggle');
+    if (thumbsToggle) thumbsToggle.checked = this.hitomiShowThumbs !== false;
+
     const proxyInput = document.getElementById('hitomi-proxy-url-input');
     if (proxyInput) proxyInput.value = this.hitomiProxyUrl;
 
@@ -3357,15 +3393,332 @@ class KhoTruyen {
     }
   }
 
+  switchHitomiSearchTab(tab) {
+    this.hitomiSearchTab = tab === 'url' ? 'url' : 'tags';
+    const isTags = this.hitomiSearchTab === 'tags';
+
+    document.getElementById('hitomi-tab-btn-tags')?.classList.toggle('active', isTags);
+    document.getElementById('hitomi-tab-btn-url')?.classList.toggle('active', !isTags);
+
+    const tagsPanel = document.getElementById('hitomi-panel-tags');
+    const urlPanel = document.getElementById('hitomi-panel-url');
+    if (tagsPanel) tagsPanel.style.display = isTags ? 'block' : 'none';
+    if (urlPanel) urlPanel.style.display = isTags ? 'none' : 'block';
+
+    if (!isTags) {
+      const sugBox = document.getElementById('hitomi-tag-suggestions');
+      if (sugBox) sugBox.style.display = 'none';
+    }
+  }
+
+  onHitomiTagInput() {
+    clearTimeout(this._hitomiTagSearchTimer);
+    const inputEl = document.getElementById('hitomi-tag-search-input');
+    const sugBox = document.getElementById('hitomi-tag-suggestions');
+    const raw = inputEl ? inputEl.value.trim() : '';
+    const cleaned = raw.startsWith('-') ? raw.slice(1).trim() : raw;
+
+    if (!cleaned) {
+      if (this._hitomiTagAbort) {
+        this._hitomiTagAbort.abort();
+        this._hitomiTagAbort = null;
+      }
+      if (sugBox) {
+        sugBox.style.display = 'none';
+        sugBox.innerHTML = '';
+      }
+      return;
+    }
+
+    this._hitomiTagSearchTimer = setTimeout(() => {
+      this.searchHitomiTags();
+    }, 260);
+  }
+
+  async searchHitomiTags() {
+    const inputEl = document.getElementById('hitomi-tag-search-input');
+    const fieldEl = document.getElementById('hitomi-tag-field');
+    const sugBox = document.getElementById('hitomi-tag-suggestions');
+    if (!sugBox) return;
+
+    let rawQ = inputEl ? inputEl.value.trim() : '';
+    const preferExclude = rawQ.startsWith('-');
+    if (preferExclude) {
+      rawQ = rawQ.slice(1).trim();
+    }
+
+    let field = fieldEl ? fieldEl.value : 'global';
+    const prefixMatch = rawQ.match(/^(artist|group|character|series|tag|female|male):(.*)$/i);
+    if (prefixMatch) {
+      field = prefixMatch[1].toLowerCase();
+      rawQ = prefixMatch[2].trim();
+    }
+
+    if (!rawQ) {
+      sugBox.style.display = 'none';
+      sugBox.innerHTML = '';
+      return;
+    }
+
+    if (!this.hitomiProxyUrl) {
+      this.showToast('Vui lòng cấu hình địa chỉ Proxy Worker trước!', 'error');
+      return;
+    }
+
+    if (this._hitomiTagAbort) {
+      this._hitomiTagAbort.abort();
+    }
+    const controller = new AbortController();
+    this._hitomiTagAbort = controller;
+
+    sugBox.style.display = 'flex';
+    sugBox.innerHTML = '<div class="hitomi-suggestion-meta" style="padding: 6px 8px;">Đang tìm gợi ý tag...</div>';
+
+    try {
+      const url = `${this.hitomiProxyUrl}/api/tags?q=${encodeURIComponent(rawQ)}&field=${encodeURIComponent(field)}`;
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      if (this._hitomiTagAbort !== controller) return;
+
+      const tags = Array.isArray(data.tags) ? data.tags : [];
+      if (tags.length === 0) {
+        sugBox.innerHTML = '<div class="hitomi-suggestion-meta" style="padding: 6px 8px;">Không tìm thấy tag phù hợp.</div>';
+        return;
+      }
+
+      const escapeJsStr = (s) =>
+        this.escapeHTML(String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+
+      sugBox.innerHTML = tags
+        .map((t) => {
+          const norm = this.normalizeHitomiTag(t.type || field, t.name || '');
+          if (!norm.name) return '';
+          const typeArg = escapeJsStr(norm.type);
+          const nameArg = escapeJsStr(norm.name);
+          const countNum = Number(t.count) || 0;
+          const countText = countNum > 0 ? `${countNum.toLocaleString('vi-VN')} truyện` : '';
+          return `
+            <div class="hitomi-suggestion-item" onclick="app.addHitomiTagFilter('${typeArg}', '${nameArg}', ${preferExclude})">
+              <div class="hitomi-suggestion-main">
+                <div class="hitomi-suggestion-name">${this.escapeHTML(norm.type)}:${this.escapeHTML(norm.name)}</div>
+                ${countText ? `<div class="hitomi-suggestion-meta">${countText}</div>` : ''}
+              </div>
+              <div class="hitomi-suggestion-actions">
+                <button type="button" class="hitomi-suggestion-btn include" title="Thêm điều kiện (+)" onclick="event.stopPropagation(); app.addHitomiTagFilter('${typeArg}', '${nameArg}', false)">+</button>
+                <button type="button" class="hitomi-suggestion-btn exclude" title="Loại trừ (−)" onclick="event.stopPropagation(); app.addHitomiTagFilter('${typeArg}', '${nameArg}', true)">−</button>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      sugBox.innerHTML = `<div class="hitomi-suggestion-meta" style="padding: 6px 8px; color: var(--danger);">Lỗi tìm tag: ${this.escapeHTML(err.message)}</div>`;
+    } finally {
+      if (this._hitomiTagAbort === controller) {
+        this._hitomiTagAbort = null;
+      }
+    }
+  }
+
+  normalizeHitomiTag(type, name) {
+    let rawName = String(name ?? '').trim();
+    if (rawName.startsWith('-')) rawName = rawName.slice(1).trim();
+
+    let cleanType = String(type ?? 'tag').trim().toLowerCase();
+    const validTypes = ['artist', 'group', 'character', 'series', 'tag', 'female', 'male', 'type'];
+    const colonMatch = rawName.match(/^(artist|group|character|series|tag|female|male|type):(.*)$/i);
+    if (colonMatch) {
+      cleanType = colonMatch[1].toLowerCase();
+      rawName = colonMatch[2].trim();
+    }
+    if (!validTypes.includes(cleanType)) {
+      cleanType = 'tag';
+    }
+
+    const displayName = rawName.replace(/[_\+]+/g, ' ').replace(/\s+/g, ' ').trim();
+    return { type: cleanType, name: displayName };
+  }
+
+  addHitomiTagFilter(type, name, isExclude = false) {
+    const norm = this.normalizeHitomiTag(type, name);
+    if (!norm.name) return;
+
+    const targetKey = `${norm.type}:${norm.name.toLowerCase()}`;
+    const targetList = isExclude ? this.hitomiExcludeTags : this.hitomiIncludeTags;
+    const otherList = isExclude ? this.hitomiIncludeTags : this.hitomiExcludeTags;
+
+    const otherIdx = otherList.findIndex(
+      (t) => `${t.type}:${t.name.toLowerCase()}` === targetKey
+    );
+    if (otherIdx !== -1) {
+      otherList.splice(otherIdx, 1);
+    }
+
+    const exists = targetList.some(
+      (t) => `${t.type}:${t.name.toLowerCase()}` === targetKey
+    );
+    if (!exists) {
+      targetList.push(norm);
+    }
+
+    // Update recent tags (max 12)
+    this.hitomiRecentTags = [
+      norm,
+      ...this.hitomiRecentTags.filter(
+        (t) => `${t.type}:${t.name.toLowerCase()}` !== targetKey
+      ),
+    ].slice(0, 12);
+    try {
+      localStorage.setItem('khotruyen_hitomi_recent_tags', JSON.stringify(this.hitomiRecentTags));
+    } catch (e) {}
+
+    const inputEl = document.getElementById('hitomi-tag-search-input');
+    if (inputEl) inputEl.value = '';
+    const sugBox = document.getElementById('hitomi-tag-suggestions');
+    if (sugBox) {
+      sugBox.style.display = 'none';
+      sugBox.innerHTML = '';
+    }
+
+    this.renderHitomiSelectedTags();
+    this.renderHitomiRecentTags();
+  }
+
+  removeHitomiTagFilter(index, isExclude = false) {
+    const list = isExclude ? this.hitomiExcludeTags : this.hitomiIncludeTags;
+    if (index >= 0 && index < list.length) {
+      list.splice(index, 1);
+      this.renderHitomiSelectedTags();
+    }
+  }
+
+  renderHitomiSelectedTags() {
+    const container = document.getElementById('hitomi-selected-tags');
+    if (!container) return;
+
+    if (this.hitomiIncludeTags.length === 0 && this.hitomiExcludeTags.length === 0) {
+      container.innerHTML =
+        '<span class="hitomi-suggestion-meta">Chưa chọn tag nào (tìm hoặc bấm nhanh tag bên dưới)</span>';
+      return;
+    }
+
+    const includeHtml = this.hitomiIncludeTags
+      .map(
+        (t, idx) => `
+      <span class="hitomi-tag-chip include">
+        <span>+ ${this.escapeHTML(t.type)}:${this.escapeHTML(t.name)}</span>
+        <button type="button" onclick="app.removeHitomiTagFilter(${idx}, false)" aria-label="Xoá tag">×</button>
+      </span>
+    `
+      )
+      .join('');
+
+    const excludeHtml = this.hitomiExcludeTags
+      .map(
+        (t, idx) => `
+      <span class="hitomi-tag-chip exclude">
+        <span>− ${this.escapeHTML(t.type)}:${this.escapeHTML(t.name)}</span>
+        <button type="button" onclick="app.removeHitomiTagFilter(${idx}, true)" aria-label="Xoá tag loại trừ">×</button>
+      </span>
+    `
+      )
+      .join('');
+
+    container.innerHTML = includeHtml + excludeHtml;
+  }
+
+  renderHitomiRecentTags() {
+    const container = document.getElementById('hitomi-recent-tags-list');
+    if (!container) return;
+
+    if (!this.hitomiRecentTags || this.hitomiRecentTags.length === 0) {
+      container.innerHTML = '<span class="hitomi-suggestion-meta">Chưa có tag tìm gần đây</span>';
+      return;
+    }
+
+    const escapeJsStr = (s) =>
+      this.escapeHTML(String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+
+    container.innerHTML = this.hitomiRecentTags
+      .map((t) => {
+        const typeArg = escapeJsStr(t.type);
+        const nameArg = escapeJsStr(t.name);
+        return `<button type="button" class="hitomi-preset-chip" onclick="app.addHitomiTagFilter('${typeArg}', '${nameArg}')">${this.escapeHTML(t.type)}:${this.escapeHTML(t.name)}</button>`;
+      })
+      .join('');
+  }
+
+  setHitomiLimit(val) {
+    const clamped = Math.min(100, Math.max(1, parseInt(val, 10) || 20));
+    this.hitomiTagLimit = clamped;
+
+    const inputEl = document.getElementById('hitomi-limit-input');
+    if (inputEl) inputEl.value = String(clamped);
+
+    document.querySelectorAll('.hitomi-limit-chip[data-limit]').forEach((chip) => {
+      chip.classList.toggle('active', Number(chip.dataset.limit) === clamped);
+    });
+  }
+
+  onHitomiLimitInput(val) {
+    const parsed = parseInt(val, 10);
+    if (!Number.isFinite(parsed)) {
+      document.querySelectorAll('.hitomi-limit-chip[data-limit]').forEach((chip) => {
+        chip.classList.remove('active');
+      });
+      return;
+    }
+    const clamped = Math.min(100, Math.max(1, parsed));
+    this.hitomiTagLimit = clamped;
+    if (parsed > 100 || parsed < 1) {
+      const inputEl = document.getElementById('hitomi-limit-input');
+      if (inputEl) inputEl.value = String(clamped);
+    }
+    document.querySelectorAll('.hitomi-limit-chip[data-limit]').forEach((chip) => {
+      chip.classList.toggle('active', Number(chip.dataset.limit) === clamped);
+    });
+  }
+
+  toggleHitomiThumbs(checked) {
+    this.hitomiShowThumbs = Boolean(checked);
+    if (this.hitomiScannedGalleries.length > 0) {
+      this.renderHitomiGalleryList();
+    }
+  }
+
   async scanHitomiUrl() {
     const urlInput = document.getElementById('hitomi-url-input');
     const proxyInput = document.getElementById('hitomi-proxy-url-input');
-    const rawUrl = urlInput ? urlInput.value.trim() : '';
+    let rawUrl = '';
 
-    if (!rawUrl) {
-      this.showToast('Vui lòng nhập hoặc dán đường link Hitomi!', 'error');
-      if (urlInput) urlInput.focus();
-      return;
+    if (this.hitomiSearchTab === 'tags') {
+      if (this.hitomiIncludeTags.length === 0) {
+        this.showToast('Vui lòng chọn ít nhất 1 tag hoặc tác giả để tìm!', 'error');
+        document.getElementById('hitomi-tag-search-input')?.focus();
+        return;
+      }
+      const formatToken = (t, prefix = '') =>
+        `${prefix}${t.type}:${t.name.trim().toLowerCase().replace(/\s+/g, '_')}`;
+      const tokens = [
+        ...this.hitomiIncludeTags.map((t) => formatToken(t)),
+        ...this.hitomiExcludeTags.map((t) => formatToken(t, '-')),
+      ];
+      const lang = document.getElementById('hitomi-lang-select')?.value || 'english';
+      if (lang) {
+        tokens.push(`language:${lang}`);
+      }
+      rawUrl = `https://hitomi.la/search.html?${tokens.join(' ')}`;
+    } else {
+      rawUrl = urlInput ? urlInput.value.trim() : '';
+      if (!rawUrl) {
+        this.showToast('Vui lòng nhập hoặc dán đường link Hitomi!', 'error');
+        if (urlInput) urlInput.focus();
+        return;
+      }
     }
 
     // Save proxy url if typed
@@ -3382,6 +3735,13 @@ class KhoTruyen {
       return;
     }
 
+    const limitInput = document.getElementById('hitomi-limit-input');
+    const requestedLimit = Math.min(
+      100,
+      Math.max(1, parseInt(limitInput?.value || this.hitomiTagLimit, 10) || 20)
+    );
+    this.setHitomiLimit(requestedLimit);
+
     const spinner = document.getElementById('hitomi-scan-spinner');
     const btnText = document.getElementById('hitomi-scan-btn-text');
     const scanBtn = document.getElementById('hitomi-scan-btn');
@@ -3394,46 +3754,77 @@ class KhoTruyen {
     if (footerBtn) footerBtn.style.display = 'none';
 
     try {
-      const res = await fetch(`${this.hitomiProxyUrl}/api/parse?url=${encodeURIComponent(rawUrl)}&offset=0&limit=30`);
-      if (!res.ok) {
-        if (res.status === 404) {
-          throw new Error('HTTP 404: Worker chưa được kích hoạt URL. Trên Cloudflare hãy bấm vào tab "Domains" và chọn "Enable" cho workers.dev!');
+      let rawGalleries = [];
+      const seenIds = new Set();
+      let currentOffset = 0;
+      let totalFound = 0;
+      let hasMore = false;
+      let pageTitle = '';
+      let subtitle = '';
+
+      while (rawGalleries.length < requestedLimit) {
+        const batchLimit = Math.min(30, requestedLimit - rawGalleries.length);
+        if (requestedLimit > 30 && btnText) {
+          btnText.textContent = `Đang quét đợt (${rawGalleries.length}/${requestedLimit})...`;
         }
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || `Lỗi máy chủ HTTP ${res.status}`);
+
+        const res = await fetch(
+          `${this.hitomiProxyUrl}/api/parse?url=${encodeURIComponent(rawUrl)}&offset=${currentOffset}&limit=${batchLimit}`
+        );
+        if (!res.ok) {
+          if (res.status === 404) {
+            throw new Error('HTTP 404: Worker chưa được kích hoạt URL. Trên Cloudflare hãy bấm vào tab "Domains" và chọn "Enable" cho workers.dev!');
+          }
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || `Lỗi máy chủ HTTP ${res.status}`);
+        }
+
+        const data = await res.json();
+        if (data.type === 'single') {
+          rawGalleries = [data.gallery];
+          pageTitle = data.gallery.title;
+          totalFound = 1;
+          hasMore = false;
+          currentOffset = 1;
+          subtitle = data.gallery.artists?.length ? data.gallery.artists.join(', ') : '';
+          break;
+        } else if (data.type === 'collection') {
+          const batch = Array.isArray(data.galleries) ? data.galleries : [];
+          pageTitle = data.pageTitle || pageTitle || 'Hitomi Collection';
+          subtitle = data.subtitle || subtitle || '';
+          totalFound = Number.isFinite(Number(data.totalFound))
+            ? Number(data.totalFound)
+            : currentOffset + batch.length;
+
+          for (const g of batch) {
+            const gIdStr = String(g.id);
+            if (!seenIds.has(gIdStr)) {
+              seenIds.add(gIdStr);
+              rawGalleries.push(g);
+            }
+          }
+
+          const batchOffset = Number.isFinite(Number(data.offset)) ? Number(data.offset) : currentOffset;
+          currentOffset = batchOffset + batch.length;
+          hasMore = batch.length > 0 && Boolean(data.hasMore);
+          if (!hasMore || batch.length === 0) break;
+        } else {
+          break;
+        }
       }
 
-      const data = await res.json();
       this.hitomiScannedGalleries = [];
       this.hitomiSelectedGalleryIds.clear();
       this.hitomiLastScanUrl = rawUrl;
-      this.hitomiTotalFound = 0;
-      this.hitomiHasMore = false;
-      this.hitomiNextOffset = 0;
-      this.hitomiSubtitle = '';
-
-      let rawGalleries = [];
-      if (data.type === 'single') {
-        rawGalleries = [data.gallery];
-        this.hitomiScannedTitle = data.gallery.title;
-        this.hitomiTotalFound = 1;
-        this.hitomiHasMore = false;
-        this.hitomiNextOffset = 1;
-        this.hitomiSubtitle = data.gallery.artists?.length ? data.gallery.artists.join(', ') : '';
-      } else if (data.type === 'collection') {
-        rawGalleries = data.galleries || [];
-        this.hitomiScannedTitle = data.pageTitle || 'Hitomi Collection';
-        this.hitomiTotalFound = Number.isFinite(Number(data.totalFound))
-          ? Number(data.totalFound)
-          : rawGalleries.length;
-        this.hitomiHasMore = Boolean(data.hasMore);
-        this.hitomiNextOffset = (Number(data.offset) || 0) + rawGalleries.length;
-        this.hitomiSubtitle = data.subtitle || '';
-      }
+      this.hitomiScannedTitle = pageTitle;
+      this.hitomiTotalFound = totalFound;
+      this.hitomiHasMore = hasMore;
+      this.hitomiNextOffset = currentOffset;
+      this.hitomiSubtitle = subtitle;
 
       if (rawGalleries.length === 0) {
         this.updateHitomiLoadMoreUI();
-        this.showToast('Không tìm thấy bộ truyện nào từ link này!', 'error');
+        this.showToast('Không tìm thấy bộ truyện nào phù hợp!', 'error');
         if (previewSec) previewSec.style.display = 'none';
         if (footerBtn) footerBtn.style.display = 'none';
         return;
@@ -3480,7 +3871,7 @@ class KhoTruyen {
       }
     } catch (err) {
       console.error('Hitomi scan error:', err);
-      alert('Lỗi khi quét link Hitomi: ' + err.message + '\n\nLưu ý: Đảm bảo bạn đã triển khai Cloudflare Worker và nhập đúng link Worker.');
+      alert('Lỗi khi quét Hitomi: ' + err.message + '\n\nLưu ý: Đảm bảo bạn đã triển khai Cloudflare Worker và nhập đúng link Worker.');
     } finally {
       if (spinner) spinner.style.display = 'none';
       if (btnText) btnText.textContent = '🔍 Quét link & Lấy danh sách';
@@ -3650,6 +4041,15 @@ class KhoTruyen {
       .map((gallery) => {
         const isSelected = this.hitomiSelectedGalleryIds.has(gallery.id);
         const isDup = gallery.isDuplicate;
+        const thumbImgHtml =
+          this.hitomiShowThumbs && gallery.coverThumbUrl
+            ? `<img class="hitomi-gallery-thumb" src="${this.hitomiProxyUrl}/api/image?url=${encodeURIComponent(gallery.coverThumbUrl)}&id=${gallery.id}" loading="lazy" alt="Bìa" onerror="this.remove()">`
+            : '';
+        const authorName =
+          Array.isArray(gallery.artists) && gallery.artists.length > 0
+            ? gallery.artists[0]
+            : '';
+
         return `
           <div class="hitomi-gallery-item ${isSelected ? 'selected' : ''} ${isDup ? 'is-duplicate' : ''}" data-id="${gallery.id}" onclick="app.toggleHitomiGallerySelection('${gallery.id}')">
             <div class="custom-checkbox ${isSelected ? 'checked' : ''}" style="margin-right: 2px;">
@@ -3657,10 +4057,15 @@ class KhoTruyen {
                 <polyline points="20 6 9 17 4 12"></polyline>
               </svg>
             </div>
+            <div class="hitomi-gallery-thumb-wrap">
+              <span class="hitomi-gallery-thumb-fallback">📖</span>
+              ${thumbImgHtml}
+            </div>
             <div class="hitomi-gallery-info">
               <div class="hitomi-gallery-title" title="${this.escapeHTML(gallery.title)}">${this.escapeHTML(gallery.title)}</div>
               <div class="hitomi-gallery-meta">
-                <span>Mã: #${gallery.id}</span>
+                ${authorName ? `<span>✍️ ${this.escapeHTML(authorName)}</span>` : ''}
+                <span>#${gallery.id}</span>
                 ${gallery.pageCount ? `<span>🖼️ ${gallery.pageCount} trang</span>` : ''}
                 ${isDup ? `<span class="hitomi-duplicate-tag">✓ Đã có trong kho</span>` : ''}
               </div>

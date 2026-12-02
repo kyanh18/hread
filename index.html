@@ -9,7 +9,7 @@
   <meta name="description" content="Kho Truyện - Ứng dụng đọc truyện tranh dọc offline. Tạo kho truyện riêng của bạn!">
   <title>Kho Truyện</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=15">
+  <link rel="stylesheet" href="./styles.css?v=16">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📖</text></svg>">
 </head>
 <body>
@@ -766,24 +766,105 @@
             </div>
           </div>
 
-          <!-- URL Input Box with Paste Button -->
-          <div class="form-group" style="margin-bottom: 12px; margin-top: 10px;">
-            <label class="form-label" for="hitomi-url-input">Đường link Hitomi</label>
-            <div class="hitomi-input-row">
-              <input type="text" class="form-input" id="hitomi-url-input" placeholder="VD: https://hitomi.la/artist/abc-english.html">
-              <button type="button" class="btn btn-secondary hitomi-paste-btn" onclick="app.pasteHitomiUrl()" title="Dán từ bộ nhớ tạm">
-                📋 Dán
-              </button>
+          <!-- Mode Switch Tabs -->
+          <div class="hitomi-mode-tabs">
+            <button type="button" class="hitomi-mode-tab active" id="hitomi-tab-btn-tags" onclick="app.switchHitomiSearchTab('tags')">🏷️ Tìm theo Tag</button>
+            <button type="button" class="hitomi-mode-tab" id="hitomi-tab-btn-url" onclick="app.switchHitomiSearchTab('url')">🔗 Dán Link</button>
+          </div>
+
+          <!-- Tab: Tag Picker Search -->
+          <div id="hitomi-panel-tags" class="hitomi-search-panel">
+            <div class="form-group" style="margin-bottom: 10px;">
+              <label class="form-label" for="hitomi-tag-search-input">Tìm tác giả / Tag</label>
+              <div class="hitomi-tag-search-row">
+                <select id="hitomi-tag-field" class="form-input hitomi-tag-field-select" onchange="app.searchHitomiTags()" aria-label="Loại tag">
+                  <option value="global">Tất cả</option>
+                  <option value="artist">Tác giả</option>
+                  <option value="female">Female</option>
+                  <option value="male">Male</option>
+                  <option value="series">Series</option>
+                  <option value="tag">Tag khác</option>
+                  <option value="character">Nhân vật</option>
+                  <option value="group">Nhóm</option>
+                </select>
+                <input type="text" id="hitomi-tag-search-input" class="form-input" placeholder="Gõ tên tác giả hoặc tag..." oninput="app.onHitomiTagInput()" autocomplete="off">
+                <button type="button" class="btn btn-secondary hitomi-tag-search-btn" onclick="app.searchHitomiTags()">Tìm tag</button>
+              </div>
+              <div id="hitomi-tag-suggestions" class="hitomi-tag-suggestions" style="display: none;"></div>
+            </div>
+
+            <div id="hitomi-selected-tags" class="hitomi-selected-tags"></div>
+
+            <div class="hitomi-tag-presets">
+              <div class="hitomi-preset-group">
+                <div class="hitomi-preset-label">Gần đây:</div>
+                <div id="hitomi-recent-tags-list" class="hitomi-preset-chips"></div>
+              </div>
+              <div class="hitomi-preset-group">
+                <div class="hitomi-preset-label">Tag phổ biến:</div>
+                <div class="hitomi-preset-chips">
+                  <button type="button" class="hitomi-preset-chip" onclick="app.addHitomiTagFilter('female', 'sole female')">sole female</button>
+                  <button type="button" class="hitomi-preset-chip" onclick="app.addHitomiTagFilter('female', 'big breasts')">big breasts</button>
+                  <button type="button" class="hitomi-preset-chip" onclick="app.addHitomiTagFilter('female', 'stockings')">stockings</button>
+                  <button type="button" class="hitomi-preset-chip" onclick="app.addHitomiTagFilter('female', 'nakadashi')">nakadashi</button>
+                  <button type="button" class="hitomi-preset-chip" onclick="app.addHitomiTagFilter('female', 'full color')">full color</button>
+                  <button type="button" class="hitomi-preset-chip" onclick="app.addHitomiTagFilter('tag', 'uncensored')">uncensored</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 12px;">
+              <label class="form-label" for="hitomi-lang-select">Ngôn ngữ</label>
+              <select id="hitomi-lang-select" class="form-input">
+                <option value="english" selected>English</option>
+                <option value="vietnamese">Tiếng Việt</option>
+                <option value="japanese">Japanese</option>
+                <option value="chinese">Chinese</option>
+                <option value="korean">Korean</option>
+                <option value="all">Tất cả ngôn ngữ</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Tab: URL Input Box with Paste Button -->
+          <div id="hitomi-panel-url" class="hitomi-search-panel" style="display: none;">
+            <div class="form-group" style="margin-bottom: 12px; margin-top: 4px;">
+              <label class="form-label" for="hitomi-url-input">Đường link Hitomi</label>
+              <div class="hitomi-input-row">
+                <input type="text" class="form-input" id="hitomi-url-input" placeholder="VD: https://hitomi.la/artist/abc-english.html">
+                <button type="button" class="btn btn-secondary hitomi-paste-btn" onclick="app.pasteHitomiUrl()" title="Dán từ bộ nhớ tạm">
+                  📋 Dán
+                </button>
+              </div>
             </div>
           </div>
 
           <!-- Category Selection -->
-          <div class="form-group" style="margin-bottom: 14px;">
+          <div class="form-group" style="margin-bottom: 12px;">
             <label class="form-label" for="hitomi-category-select">Gán vào danh mục (tùy chọn)</label>
             <select class="form-input" id="hitomi-category-select">
               <option value="">-- Tự tạo danh mục theo tên tác giả --</option>
               <option value="_none_">-- Không gán danh mục --</option>
             </select>
+          </div>
+
+          <!-- Shared Scan Options -->
+          <div class="hitomi-scan-options">
+            <div class="hitomi-limit-row">
+              <span class="hitomi-limit-label">Số truyện quét:</span>
+              <div class="hitomi-limit-chips">
+                <button type="button" class="hitomi-limit-chip" data-limit="10" onclick="app.setHitomiLimit(10)">10</button>
+                <button type="button" class="hitomi-limit-chip active" data-limit="20" onclick="app.setHitomiLimit(20)">20</button>
+                <button type="button" class="hitomi-limit-chip" data-limit="30" onclick="app.setHitomiLimit(30)">30</button>
+                <button type="button" class="hitomi-limit-chip" data-limit="50" onclick="app.setHitomiLimit(50)">50</button>
+              </div>
+              <input type="number" id="hitomi-limit-input" class="form-input hitomi-limit-input" min="1" max="100" value="20" oninput="app.onHitomiLimitInput(this.value)" aria-label="Số lượng truyện muốn quét">
+            </div>
+
+            <label class="hitomi-thumbs-toggle">
+              <input type="checkbox" id="hitomi-show-thumbs-toggle" checked onchange="app.toggleHitomiThumbs(this.checked)">
+              <span>Hiện ảnh bìa ngoài (~9KB/bộ)</span>
+            </label>
           </div>
 
           <!-- Fetch / Scan Button -->
@@ -892,6 +973,6 @@
     }
   </script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <script src="./app.js?v=15"></script>
+  <script src="./app.js?v=16"></script>
 </body>
 </html>

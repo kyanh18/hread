@@ -30,6 +30,8 @@ export default {
         return await handleGallery(url);
       } else if (pathname === '/api/image') {
         return await handleImage(url);
+      } else if (pathname === '/api/tags') {
+        return await handleTags(url);
       } else if (pathname === '/api/ping') {
         return jsonResponse({ status: 'ok', time: Date.now() });
       }
@@ -37,7 +39,12 @@ export default {
       return jsonResponse({
         name: 'Hitomi Cloudflare Proxy',
         status: 'online',
-        endpoints: ['/api/parse?url=...', '/api/gallery?id=...', '/api/image?url=...&id=...']
+        endpoints: [
+          '/api/parse?url=...',
+          '/api/gallery?id=...',
+          '/api/image?url=...&id=...',
+          '/api/tags?q=...&field=...',
+        ]
       });
     } catch (err) {
       console.error('Worker request error:', err);
@@ -80,7 +87,10 @@ async function handleParse(url) {
     !targetUrl.includes('/search.html')
   ) {
     const galleryId = singleIdMatch[1];
-    const info = await fetchGalleryInfo(galleryId);
+    const [info, ggData] = await Promise.all([
+      fetchGalleryInfo(galleryId),
+      fetchGg().catch(() => null),
+    ]);
     return jsonResponse({
       type: 'single',
       gallery: {
@@ -90,6 +100,7 @@ async function handleParse(url) {
         language: info.language || 'unknown',
         pageCount: (info.files || []).length,
         hasFiles: Array.isArray(info.files) && info.files.length > 0,
+        coverThumbUrl: resolveHitomiThumbUrl(info.files?.[0], ggData),
       }
     });
   }
@@ -102,9 +113,10 @@ async function handleParse(url) {
   if (nozomiInfo && nozomiInfo.filters.length > 0) {
     const { filters, excludeFilters, title, subtitle } = nozomiInfo;
 
-    const positiveLists = await Promise.all(
-      filters.map((f) => fetchNozomiIds(f.nozomiUrls))
-    );
+    const [positiveLists, ggData] = await Promise.all([
+      Promise.all(filters.map((f) => fetchNozomiIds(f.nozomiUrls))),
+      fetchGg().catch(() => null),
+    ]);
 
     let galleryIds = positiveLists[0] || [];
     for (let i = 1; i < positiveLists.length && galleryIds.length > 0; i++) {
@@ -128,7 +140,7 @@ async function handleParse(url) {
     }
 
     const pageIds = galleryIds.slice(offset, offset + limit);
-    const galleries = pageIds.length > 0 ? await fetchGalleriesMetadata(pageIds) : [];
+    const galleries = pageIds.length > 0 ? await fetchGalleriesMetadata(pageIds, ggData) : [];
 
     return jsonResponse({
       type: 'collection',
@@ -435,7 +447,7 @@ function parseNozomiBuffer(arrayBuffer) {
 /**
  * Fetches metadata for an array of gallery IDs in parallel
  */
-async function fetchGalleriesMetadata(ids) {
+async function fetchGalleriesMetadata(ids, ggData = null) {
   const galleries = [];
   const chunkSize = 10;
 
@@ -455,6 +467,7 @@ async function fetchGalleriesMetadata(ids) {
           language: info.language || 'unknown',
           pageCount: (info.files || []).length,
           url: `https://hitomi.la/reader/${id}.html`,
+          coverThumbUrl: resolveHitomiThumbUrl(info.files?.[0], ggData),
         });
       } else {
         galleries.push({
@@ -462,6 +475,7 @@ async function fetchGalleriesMetadata(ids) {
           title: `Bộ truyện #${id}`,
           artists: [],
           url: `https://hitomi.la/reader/${id}.html`,
+          coverThumbUrl: '',
         });
       }
     }
@@ -510,6 +524,81 @@ async function handleGallery(url) {
     pageCount: images.length,
     images,
   });
+}
+
+const ALLOWED_TAG_FIELDS = new Set([
+  'global',
+  'artist',
+  'female',
+  'male',
+  'tag',
+  'series',
+  'group',
+  'character',
+]);
+
+/**
+ * Queries Hitomi's tagindex JSON for autocomplete suggestions
+ */
+async function handleTags(url) {
+  const q = (url.searchParams.get('q') || '').trim();
+  const rawField = (url.searchParams.get('field') || 'global').trim().toLowerCase();
+  const field = ALLOWED_TAG_FIELDS.has(rawField) ? rawField : 'global';
+
+  let targetUrl;
+  if (!q) {
+    targetUrl = 'https://tagindex.hitomi.la/global.json';
+  } else {
+    const normalized = q.toLowerCase().replace(/_/g, ' ');
+    const chars = normalized
+      .slice(0, 40)
+      .split('')
+      .map((ch) => {
+        if (ch === ' ') return '_';
+        if (ch === '/') return 'slash';
+        if (ch === '.') return 'dot';
+        return /^[a-z0-9_\-]$/.test(ch) ? ch : '';
+      })
+      .filter(Boolean);
+
+    if (chars.length === 0) {
+      return jsonResponse({ tags: [] });
+    }
+    targetUrl = `https://tagindex.hitomi.la/${field}/${chars.join('/')}.json`;
+  }
+
+  const res = await fetch(targetUrl, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'Referer': 'https://hitomi.la/',
+    },
+    cf: {
+      cacheTtl: 1800,
+      cacheEverything: true,
+    },
+  });
+
+  if (res.status === 404) {
+    return jsonResponse({ tags: [] });
+  }
+  if (!res.ok) {
+    throw new Error(`Failed to fetch tag index (HTTP ${res.status})`);
+  }
+
+  const data = await res.json();
+  const list = Array.isArray(data) ? data : [];
+  const tags = list.slice(0, 15).map((item) => {
+    const name = Array.isArray(item) ? String(item[0] ?? '') : '';
+    const count = Array.isArray(item) ? Number(item[1] ?? 0) : 0;
+    const namespace = Array.isArray(item) && item[2] ? String(item[2]) : '';
+    return {
+      name,
+      count,
+      type: namespace || (field !== 'global' ? field : 'tag'),
+    };
+  }).filter((t) => t.name);
+
+  return jsonResponse({ tags });
 }
 
 /**
@@ -663,4 +752,22 @@ function resolveHitomiUrl(file, gg) {
 
   const b = gg.b || '';
   return `https://${subPrefix}.${IMAGE_DOMAIN}/${b}${s}/${hash}.${ext}`;
+}
+
+/**
+ * Resolves lightweight external thumbnail URL (~9KB) for a gallery's cover image
+ */
+function resolveHitomiThumbUrl(file, gg) {
+  if (!file || typeof file.hash !== 'string') return '';
+  const hash = file.hash.trim();
+  const subMatch = /\/[0-9a-f]{61}([0-9a-f]{2})([0-9a-f])/i.exec(`/${hash}`);
+  if (!subMatch) return '';
+
+  const g = parseInt(subMatch[2] + subMatch[1], 16);
+  const mVal = (gg && typeof gg.m === 'function') ? gg.m(g) : 0;
+  const sub = String.fromCharCode(97 + mVal) + 'tn';
+  const [dir, ext] = file.hasavif ? ['avifsmalltn', 'avif'] : ['webpsmalltn', 'webp'];
+  const hashPath = hash.replace(/^.*(..)(.)$/, '$2/$1/' + hash);
+
+  return `https://${sub}.${IMAGE_DOMAIN}/${dir}/${hashPath}.${ext}`;
 }

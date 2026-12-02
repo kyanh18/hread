@@ -2522,8 +2522,308 @@ img {
   user-select: none;
 }
 
+/* Hitomi Mode Tabs & Tag Picker */
+.hitomi-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 4px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.hitomi-mode-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 0.8rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.hitomi-mode-tab.active {
+  background: var(--accent-gradient);
+  color: #fff;
+  box-shadow: 0 2px 10px var(--accent-glow);
+}
+
+.hitomi-search-panel {
+  position: relative;
+}
+
+.hitomi-tag-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hitomi-tag-field-select {
+  width: auto;
+  min-width: 96px;
+  padding: 10px 10px;
+  font-size: 0.8rem;
+  flex-shrink: 0;
+}
+
+.hitomi-tag-search-row input[type="text"] {
+  flex: 1 1 140px;
+  min-width: 0;
+  padding: 10px 12px;
+  font-size: 0.84rem;
+}
+
+.hitomi-tag-search-btn {
+  flex: 0 0 auto;
+  padding: 10px 12px;
+  font-size: 0.78rem;
+}
+
+.hitomi-tag-suggestions {
+  margin-top: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-active);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+}
+
+.hitomi-suggestion-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 0.78rem;
+}
+
+.hitomi-suggestion-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.hitomi-suggestion-name {
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hitomi-suggestion-meta {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+}
+
+.hitomi-suggestion-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.hitomi-suggestion-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hitomi-suggestion-btn.include {
+  color: var(--success);
+  border-color: rgba(81, 207, 102, 0.35);
+}
+
+.hitomi-suggestion-btn.exclude {
+  color: var(--danger);
+  border-color: rgba(255, 107, 107, 0.35);
+}
+
+.hitomi-selected-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.hitomi-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 16px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-primary);
+}
+
+.hitomi-tag-chip.include {
+  background: rgba(108, 92, 231, 0.16);
+  border-color: rgba(108, 92, 231, 0.45);
+  color: var(--accent-light);
+}
+
+.hitomi-tag-chip.exclude {
+  background: var(--danger-bg);
+  border-color: rgba(255, 107, 107, 0.4);
+  color: var(--danger);
+}
+
+.hitomi-tag-chip button {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 0.8rem;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.hitomi-tag-presets {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.hitomi-preset-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.hitomi-preset-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.hitomi-preset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hitomi-preset-chip {
+  padding: 4px 9px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.hitomi-preset-chip:active {
+  transform: scale(0.95);
+  border-color: var(--accent);
+  color: var(--accent-light);
+}
+
+.hitomi-scan-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.hitomi-limit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hitomi-limit-label {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.hitomi-limit-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.hitomi-limit-chip {
+  padding: 4px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: var(--transition-fast);
+}
+
+.hitomi-limit-chip.active {
+  background: var(--accent-gradient);
+  border-color: transparent;
+  color: #fff;
+}
+
+.hitomi-limit-input {
+  width: 68px;
+  padding: 5px 8px;
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.hitomi-thumbs-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.hitomi-thumbs-toggle input {
+  accent-color: var(--accent);
+}
+
 .hitomi-gallery-list {
-  max-height: 240px;
+  max-height: 320px;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
@@ -2556,13 +2856,31 @@ img {
   background: rgba(253, 121, 168, 0.08);
 }
 
-.hitomi-gallery-thumb {
-  width: 44px;
-  height: 58px;
-  object-fit: cover;
-  border-radius: 4px;
-  background: var(--bg-secondary);
+.hitomi-gallery-thumb-wrap {
+  width: 54px;
+  height: 74px;
+  position: relative;
+  border-radius: 6px;
+  overflow: hidden;
   flex-shrink: 0;
+  background: var(--bg-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hitomi-gallery-thumb-fallback {
+  position: absolute;
+  font-size: 1.25rem;
+  opacity: 0.6;
+}
+
+.hitomi-gallery-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  position: relative;
+  z-index: 1;
 }
 
 .hitomi-gallery-info {
@@ -2574,18 +2892,21 @@ img {
   font-size: 0.82rem;
   font-weight: 600;
   color: var(--text-primary);
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.3;
 }
 
 .hitomi-gallery-meta {
   font-size: 0.72rem;
   color: var(--text-muted);
-  margin-top: 3px;
+  margin-top: 4px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
 }
 
 .hitomi-duplicate-tag {
