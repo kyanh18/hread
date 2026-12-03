@@ -97,6 +97,7 @@ async function handleParse(url) {
         id: galleryId,
         title: info.title || `Truyện #${galleryId}`,
         artists: (info.artists || []).map((a) => a.artist || a),
+        tags: extractHitomiTags(info.tags),
         language: info.language || 'unknown',
         pageCount: (info.files || []).length,
         hasFiles: Array.isArray(info.files) && info.files.length > 0,
@@ -464,6 +465,7 @@ async function fetchGalleriesMetadata(ids, ggData = null) {
           id,
           title: info.title || `Truyện #${id}`,
           artists: (info.artists || []).map((a) => a.artist || a),
+          tags: extractHitomiTags(info.tags),
           language: info.language || 'unknown',
           pageCount: (info.files || []).length,
           url: `https://hitomi.la/reader/${id}.html`,
@@ -474,6 +476,7 @@ async function fetchGalleriesMetadata(ids, ggData = null) {
           id,
           title: `Bộ truyện #${id}`,
           artists: [],
+          tags: [],
           url: `https://hitomi.la/reader/${id}.html`,
           coverThumbUrl: '',
         });
@@ -519,6 +522,7 @@ async function handleGallery(url) {
     id: galleryId,
     title: galleryInfo.title || `Truyện #${galleryId}`,
     artists: (galleryInfo.artists || []).map((a) => a.artist || a),
+    tags: extractHitomiTags(galleryInfo.tags),
     language: galleryInfo.language || 'unknown',
     coverUrl,
     pageCount: images.length,
@@ -770,4 +774,38 @@ function resolveHitomiThumbUrl(file, gg) {
   const hashPath = hash.replace(/^.*(..)(.)$/, '$2/$1/' + hash);
 
   return `https://${sub}.${IMAGE_DOMAIN}/${dir}/${hashPath}.${ext}`;
+}
+
+/**
+ * Normalizes Hitomi galleryInfo.tags into up to 40 standard tag strings
+ */
+function extractHitomiTags(rawTags) {
+  if (!Array.isArray(rawTags)) return [];
+
+  const isTrue = (v) => v === 1 || v === true || v === '1';
+  const tags = [];
+  const seen = new Set();
+
+  for (const item of rawTags) {
+    const rawName = typeof item === 'string' ? item : item?.tag;
+    const name = typeof rawName === 'string' ? rawName.trim() : '';
+    if (!name) continue;
+
+    let formatted = name;
+    if (item && typeof item === 'object') {
+      if (isTrue(item.female)) {
+        formatted = name.startsWith('female:') ? name : `female:${name}`;
+      } else if (isTrue(item.male)) {
+        formatted = name.startsWith('male:') ? name : `male:${name}`;
+      }
+    }
+
+    if (!seen.has(formatted)) {
+      seen.add(formatted);
+      tags.push(formatted);
+      if (tags.length >= 40) break;
+    }
+  }
+
+  return tags;
 }

@@ -9,7 +9,7 @@
   <meta name="description" content="Kho Truyện - Ứng dụng đọc truyện tranh dọc offline. Tạo kho truyện riêng của bạn!">
   <title>Kho Truyện</title>
   <link rel="manifest" href="./manifest.json">
-  <link rel="stylesheet" href="./styles.css?v=16">
+  <link rel="stylesheet" href="./styles.css?v=17">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📖</text></svg>">
 </head>
 <body>
@@ -47,13 +47,25 @@
         </div>
       </div>
 
+      <!-- Persistent Hitomi Resume Queue Banner -->
+      <div class="resume-queue-banner" id="hitomi-resume-banner" style="display: none;">
+        <div class="resume-queue-info">
+          <div class="resume-queue-title" id="hitomi-resume-title">⏳ Có hàng đợi tải dở từ Hitomi</div>
+          <div class="resume-queue-sub" id="hitomi-resume-sub">Nhấn Tải tiếp để khôi phục các bộ còn lại</div>
+        </div>
+        <div class="resume-queue-actions">
+          <button type="button" class="btn btn-primary resume-queue-btn" onclick="app.resumeHitomiQueue()">▶ Tải tiếp</button>
+          <button type="button" class="btn btn-secondary resume-queue-btn" onclick="app.clearHitomiQueuePrompt()">Xoá</button>
+        </div>
+      </div>
+
       <div class="search-container">
         <div class="search-bar">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="11" cy="11" r="8"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
-          <input type="text" id="search-input" placeholder="Tìm truyện...">
+          <input type="text" id="search-input" placeholder="Tìm theo tên truyện, tác giả hoặc tag...">
         </div>
       </div>
 
@@ -71,12 +83,16 @@
           <button type="button" class="filter-pill" data-read-filter="reading" onclick="app.setReadFilter('reading')">Đang đọc</button>
           <button type="button" class="filter-pill" data-read-filter="unread" onclick="app.setReadFilter('unread')">Chưa đọc</button>
           <button type="button" class="filter-pill" data-read-filter="done" onclick="app.setReadFilter('done')">Đã đọc</button>
+          <button type="button" class="filter-pill" data-read-filter="favorite" onclick="app.setReadFilter('favorite')">❤️ Yêu thích</button>
         </div>
-        <select id="library-sort-select" class="library-sort-select" onchange="app.setLibrarySort(this.value)" aria-label="Sắp xếp truyện">
-          <option value="updated">Mới cập nhật</option>
-          <option value="recent-read">Mới đọc gần đây</option>
-          <option value="name">Tên A → Z</option>
-        </select>
+        <div class="library-bar-controls">
+          <select id="library-sort-select" class="library-sort-select" onchange="app.setLibrarySort(this.value)" aria-label="Sắp xếp truyện">
+            <option value="updated">Mới cập nhật</option>
+            <option value="recent-read">Mới đọc gần đây</option>
+            <option value="name">Tên A → Z</option>
+          </select>
+          <button type="button" class="library-select-btn" id="library-multiselect-btn" onclick="app.toggleLibraryMultiSelect()" title="Chọn nhiều truyện">☑️ Chọn</button>
+        </div>
       </div>
 
       <!-- Active Category Header & Actions -->
@@ -106,11 +122,34 @@
         </div>
       </div>
 
+      <!-- Continue Reading Strip -->
+      <div class="continue-reading-section" id="continue-reading-section" style="display: none;">
+        <div class="continue-reading-header">📖 Đọc tiếp gần đây</div>
+        <div class="continue-reading-list" id="continue-reading-list"></div>
+      </div>
+
       <div class="story-grid" id="story-grid">
         <div class="empty-state">
           <div class="empty-icon">📚</div>
           <h3>Chưa có truyện nào</h3>
           <p>Nhấn nút + để tạo truyện mới<br>và bắt đầu bộ sưu tập của bạn!</p>
+        </div>
+      </div>
+
+      <!-- Multi-Select Action Bar -->
+      <div class="multiselect-bar" id="library-multiselect-bar" style="display: none;">
+        <div class="multiselect-bar-top">
+          <span class="multiselect-count" id="multiselect-count">Đã chọn 0 truyện</span>
+          <div class="multiselect-quick-links">
+            <button type="button" class="btn-text" onclick="app.selectAllFilteredStories()">Chọn hết</button>
+            <span style="color: var(--text-muted);">•</span>
+            <button type="button" class="btn-text" onclick="app.clearLibrarySelection()">Bỏ chọn</button>
+          </div>
+        </div>
+        <div class="multiselect-bar-actions">
+          <button type="button" class="btn btn-secondary multiselect-action-btn" onclick="app.openBatchAssignCategoryModal()">🏷️ Danh mục</button>
+          <button type="button" class="btn btn-danger multiselect-action-btn" onclick="app.deleteSelectedStories()">🗑️ Xoá</button>
+          <button type="button" class="btn btn-secondary multiselect-action-btn" onclick="app.toggleLibraryMultiSelect(false)">Đóng</button>
         </div>
       </div>
 
@@ -228,6 +267,7 @@
           </svg>
         </button>
         <span class="header-title" id="reader-title">Tên truyện</span>
+        <button class="reader-icon-btn" id="reader-favorite-btn" onclick="app.toggleCurrentStoryFavorite()" aria-label="Yêu thích" title="Yêu thích">♡</button>
         <button class="reader-icon-btn" id="reader-bookmark-btn" onclick="app.togglePageBookmark()" aria-label="Đánh dấu trang" title="Đánh dấu trang">☆</button>
         <button class="reader-icon-btn" id="reader-settings-btn" onclick="app.toggleReaderSettings()" aria-label="Cài đặt đọc" title="Cài đặt đọc">⚙️</button>
       </div>
@@ -239,6 +279,7 @@
             <button type="button" class="reader-chip" data-reader-mode="vertical" onclick="app.setReaderSetting('mode', 'vertical')">Cuộn dọc</button>
             <button type="button" class="reader-chip" data-reader-mode="single-rtl" onclick="app.setReaderSetting('mode', 'single-rtl')">Manga (Phải→Trái)</button>
             <button type="button" class="reader-chip" data-reader-mode="single-ltr" onclick="app.setReaderSetting('mode', 'single-ltr')">Comic (Trái→Phải)</button>
+            <button type="button" class="reader-chip" data-reader-mode="double" onclick="app.setReaderSetting('mode', 'double')">2 trang ngang</button>
           </div>
         </div>
 
@@ -299,11 +340,31 @@
           </label>
         </div>
 
+        <div class="reader-settings-row reader-autoscroll-section">
+          <div class="reader-settings-toggle-row" style="padding-top: 0; border-top: none;">
+            <div>
+              <div class="reader-settings-label">Tự động cuộn (Auto-Scroll)</div>
+              <div class="reader-settings-sub">Cuộn mượt hoặc tự lật trang theo tốc độ</div>
+            </div>
+            <label class="toggle-switch">
+              <input type="checkbox" id="reader-autoscroll-toggle" onchange="app.toggleReaderAutoScroll(this.checked)">
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+          <div class="reader-settings-label-row">
+            <label class="reader-settings-label" for="reader-autoscroll-speed">Tốc độ tự cuộn</label>
+            <span class="reader-settings-value" id="reader-autoscroll-speed-val">40 px/s</span>
+          </div>
+          <input type="range" class="reader-range-slider" id="reader-autoscroll-speed" min="15" max="160" step="5" value="40" oninput="app.setReaderSetting('autoScrollSpeed', Number(this.value))">
+        </div>
+
         <div class="reader-settings-row reader-bookmarks-section">
           <div class="reader-settings-label">Trang đã đánh dấu</div>
           <div class="reader-bookmarks-list" id="reader-bookmarks-list"></div>
         </div>
       </div>
+
+      <button type="button" class="reader-autoscroll-pill" id="reader-autoscroll-pill" style="display: none;" onclick="app.toggleReaderAutoScroll(false)">▶ Đang tự cuộn • Dừng</button>
 
       <div class="reader-content" id="reader-content">
         <!-- Images will be loaded here -->
@@ -327,10 +388,15 @@
       <div class="modal-content">
         <div class="modal-handle"></div>
         <div class="modal-title" id="modal-story-name">Tên truyện</div>
+        <div class="modal-story-meta" id="modal-story-meta" style="display: none;"></div>
         <div class="modal-actions">
           <button class="modal-action-btn" onclick="app.menuRead()">
             <span class="action-icon">📖</span>
             Đọc truyện
+          </button>
+          <button class="modal-action-btn" id="modal-favorite-btn" onclick="app.menuToggleFavorite()">
+            <span class="action-icon" id="modal-favorite-icon">♡</span>
+            <span id="modal-favorite-label">Thêm vào Yêu thích</span>
           </button>
           <button class="modal-action-btn" onclick="app.openStoryCategoryModal()">
             <span class="action-icon">🏷️</span>
@@ -516,61 +582,100 @@
                 <label class="gdrive-field-label">Thư mục lưu trên Google Drive:</label>
                 <input type="text" id="gdrive-folder-name-input" class="gdrive-text-input" placeholder="KhoTruyen" value="KhoTruyen" onchange="app.saveGDriveSettings()">
               </div>
+            </div>
 
-              <!-- Options -->
-              <div class="gdrive-options-grid">
-                <div class="gdrive-option-item">
-                  <span class="gdrive-option-title">Cách đặt tên file:</span>
-                  <label class="restore-radio-label" style="margin-top: 4px;">
-                    <input type="radio" name="gdrive-filename-mode" value="overwrite" checked>
-                    <span>Ghi đè thông minh (<code>KhoTruyen_Backup.json</code>, Drive tự lưu lịch sử bản cũ)</span>
-                  </label>
-                  <label class="restore-radio-label">
-                    <input type="radio" name="gdrive-filename-mode" value="timestamp">
-                    <span>Thêm ngày giờ (Tạo file riêng biệt cho mỗi lần sao lưu)</span>
-                  </label>
-                </div>
+            <!-- Next-Gen Incremental Binary Drive Sync -->
+            <div class="gdrive-nextgen-box">
+              <div class="gdrive-nextgen-title">🚀 Đồng bộ thế hệ mới (Từng bộ ZIP nhị phân, chống tràn RAM)</div>
+              <div class="gdrive-nextgen-actions">
+                <button type="button" class="btn btn-primary backup-action-btn" id="gdrive-incremental-upload-btn" onclick="app.runDriveIncrementalBackup()">
+                  <span>☁️ Sao lưu gia tăng (Từng bộ)</span>
+                </button>
+                <button type="button" class="btn btn-secondary backup-action-btn" id="gdrive-selective-restore-btn" onclick="app.openDriveSelectiveRestore()">
+                  <span>📥 Khôi phục chọn lọc</span>
+                </button>
+                <button type="button" class="btn btn-secondary backup-action-btn" id="gdrive-progress-sync-btn" onclick="app.runDriveProgressSync()">
+                  <span>⚡ Đồng bộ nhanh Tiến độ &amp; Danh mục</span>
+                </button>
+              </div>
 
-                <div class="gdrive-option-item">
-                  <span class="gdrive-option-title">Dung lượng sao lưu:</span>
-                  <label class="restore-radio-label" style="margin-top: 4px;">
-                    <input type="radio" name="gdrive-content-mode" value="full" checked>
-                    <span>Đầy đủ (Gồm toàn bộ truyện &amp; ảnh offline)</span>
-                  </label>
-                  <label class="restore-radio-label">
-                    <input type="radio" name="gdrive-content-mode" value="lite">
-                    <span>Tinh gọn (Chỉ danh mục &amp; thông tin truyện, siêu nhẹ &lt; 1MB)</span>
-                  </label>
+              <!-- Selective Restore Picker -->
+              <div class="gdrive-selective-panel" id="gdrive-selective-panel" style="display: none;">
+                <div class="gdrive-selective-header">
+                  <div class="gdrive-file-list-title" id="gdrive-selective-summary">Chọn truyện trên Google Drive:</div>
+                  <div class="category-select-quick-actions">
+                    <button type="button" class="btn-text" onclick="app.selectDriveMissingStories()">Chỉ bộ thiếu</button>
+                    <span style="color: var(--text-muted);">•</span>
+                    <button type="button" class="btn-text" onclick="app.selectAllDriveStories(true)">Chọn hết</button>
+                    <span style="color: var(--text-muted);">•</span>
+                    <button type="button" class="btn-text" onclick="app.selectAllDriveStories(false)">Bỏ chọn</button>
+                  </div>
                 </div>
+                <div class="gdrive-selective-items" id="gdrive-selective-items"></div>
+                <button type="button" class="btn btn-primary backup-action-btn" id="gdrive-selective-apply-btn" style="margin-top: 8px;" onclick="app.restoreSelectedDriveStories()">
+                  <span>📥 Tải &amp; Khôi phục các bộ đã chọn</span>
+                </button>
               </div>
             </div>
 
-            <!-- GDrive Action Buttons -->
-            <div class="gdrive-buttons-row">
-              <button class="btn btn-primary backup-action-btn" id="gdrive-upload-btn" onclick="app.uploadToGoogleDrive()">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
-                  <polyline points="12 11 12 16 12 11"/>
-                  <polyline points="9 13 12 10 15 13"/>
-                </svg>
-                <span>Đẩy lên Google Drive</span>
-              </button>
+            <!-- Legacy Single-File JSON Backup -->
+            <details class="gdrive-legacy-details">
+              <summary>📦 Bản sao lưu kiểu cũ (.json gộp 1 file)</summary>
+              <div class="gdrive-legacy-body">
+                <div class="gdrive-options-grid">
+                  <div class="gdrive-option-item">
+                    <span class="gdrive-option-title">Cách đặt tên file:</span>
+                    <label class="restore-radio-label" style="margin-top: 4px;">
+                      <input type="radio" name="gdrive-filename-mode" value="overwrite" checked>
+                      <span>Ghi đè thông minh (<code>KhoTruyen_Backup.json</code>, Drive tự lưu lịch sử bản cũ)</span>
+                    </label>
+                    <label class="restore-radio-label">
+                      <input type="radio" name="gdrive-filename-mode" value="timestamp">
+                      <span>Thêm ngày giờ (Tạo file riêng biệt cho mỗi lần sao lưu)</span>
+                    </label>
+                  </div>
 
-              <button class="btn btn-secondary backup-action-btn" id="gdrive-restore-btn" onclick="app.openGDriveRestoreList()">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
-                  <polyline points="12 15 12 10 12 15"/>
-                  <polyline points="9 13 12 16 15 13"/>
-                </svg>
-                <span>Khôi phục từ Drive</span>
-              </button>
-            </div>
+                  <div class="gdrive-option-item">
+                    <span class="gdrive-option-title">Dung lượng sao lưu:</span>
+                    <label class="restore-radio-label" style="margin-top: 4px;">
+                      <input type="radio" name="gdrive-content-mode" value="full" checked>
+                      <span>Đầy đủ (Gồm toàn bộ truyện &amp; ảnh offline)</span>
+                    </label>
+                    <label class="restore-radio-label">
+                      <input type="radio" name="gdrive-content-mode" value="lite">
+                      <span>Tinh gọn (Chỉ danh mục &amp; thông tin truyện, siêu nhẹ &lt; 1MB)</span>
+                    </label>
+                  </div>
+                </div>
 
-            <!-- Restore File List Picker (Dynamically populated) -->
-            <div class="gdrive-file-list" id="gdrive-file-list" style="display: none;">
-              <div class="gdrive-file-list-title">Chọn bản sao lưu trên Google Drive:</div>
-              <div id="gdrive-file-items-container"></div>
-            </div>
+                <!-- GDrive Action Buttons -->
+                <div class="gdrive-buttons-row">
+                  <button class="btn btn-primary backup-action-btn" id="gdrive-upload-btn" onclick="app.uploadToGoogleDrive()">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+                      <polyline points="12 11 12 16 12 11"/>
+                      <polyline points="9 13 12 10 15 13"/>
+                    </svg>
+                    <span>Đẩy lên Google Drive</span>
+                  </button>
+
+                  <button class="btn btn-secondary backup-action-btn" id="gdrive-restore-btn" onclick="app.openGDriveRestoreList()">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+                      <polyline points="12 15 12 10 12 15"/>
+                      <polyline points="9 13 12 16 15 13"/>
+                    </svg>
+                    <span>Khôi phục từ Drive</span>
+                  </button>
+                </div>
+
+                <!-- Restore File List Picker (Dynamically populated) -->
+                <div class="gdrive-file-list" id="gdrive-file-list" style="display: none;">
+                  <div class="gdrive-file-list-title">Chọn bản sao lưu trên Google Drive:</div>
+                  <div id="gdrive-file-items-container"></div>
+                </div>
+              </div>
+            </details>
           </div>
 
           <!-- Section 1: Export -->
@@ -763,6 +868,17 @@
                 <button class="btn btn-secondary" style="padding: 8px 12px; font-size: 0.76rem; flex-shrink: 0;" onclick="app.testHitomiProxy()">Kiểm tra</button>
               </div>
               <div id="hitomi-proxy-status" style="font-size: 0.72rem; margin-top: 4px; display: none;"></div>
+            </div>
+          </div>
+
+          <!-- Modal Resume Queue Banner -->
+          <div class="resume-queue-banner compact" id="hitomi-modal-resume-banner" style="display: none;">
+            <div class="resume-queue-info">
+              <div class="resume-queue-sub" id="hitomi-modal-resume-text">Có hàng đợi tải dở trước đó</div>
+            </div>
+            <div class="resume-queue-actions">
+              <button type="button" class="btn btn-primary resume-queue-btn" onclick="app.resumeHitomiQueue()">▶ Tải tiếp</button>
+              <button type="button" class="btn btn-secondary resume-queue-btn" onclick="app.clearHitomiQueuePrompt()">Xoá</button>
             </div>
           </div>
 
@@ -973,6 +1089,8 @@
     }
   </script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <script src="./app.js?v=16"></script>
+  <script src="./lib/zip-store.js?v=17"></script>
+  <script src="./lib/drive-sync.js?v=17"></script>
+  <script src="./app.js?v=17"></script>
 </body>
 </html>

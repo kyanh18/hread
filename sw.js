@@ -1,9 +1,11 @@
-const CACHE_NAME = 'kho-truyen-v16';
+const CACHE_NAME = 'kho-truyen-v17';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
-  './styles.css?v=16',
-  './app.js?v=16',
+  './styles.css?v=17',
+  './lib/zip-store.js?v=17',
+  './lib/drive-sync.js?v=17',
+  './app.js?v=17',
   './manifest.json'
 ];
 

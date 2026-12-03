@@ -54,12 +54,16 @@ class StoryDB {
   async deleteStory(id) {
     // Delete all images for this story
     const images = await this.getImagesByStory(id);
-    const tx = this.db.transaction('images', 'readwrite');
-    const store = tx.objectStore('images');
-    for (const img of images) {
-      store.delete(img.id);
-    }
-    await new Promise((resolve) => { tx.oncomplete = resolve; });
+    await new Promise((resolve, reject) => {
+      const tx = this.db.transaction('images', 'readwrite');
+      const store = tx.objectStore('images');
+      for (const img of images) {
+        store.delete(img.id);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Failed to delete story images'));
+      tx.onabort = () => reject(tx.error || new Error('Delete story images aborted'));
+    });
 
     // Clean up story reference from categories
     try {
@@ -73,7 +77,7 @@ class StoryDB {
     } catch (err) {
       console.warn('Could not clean story from categories:', err);
     }
-    
+
     return this._transaction('stories', 'readwrite', (store) => store.delete(id));
   }
 
@@ -97,6 +101,23 @@ class StoryDB {
     return this._transaction('images', 'readwrite', (store) => store.put(imageData));
   }
 
+  async addImagesBatch(images, chunkSize = 15) {
+    if (!Array.isArray(images) || images.length === 0) return;
+    for (let i = 0; i < images.length; i += chunkSize) {
+      const chunk = images.slice(i, i + chunkSize);
+      await new Promise((resolve, reject) => {
+        const tx = this.db.transaction('images', 'readwrite');
+        const store = tx.objectStore('images');
+        for (const img of chunk) {
+          store.put(img);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB batch write error'));
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB batch write aborted'));
+      });
+    }
+  }
+
   async getImagesByStory(storyId) {
     return new Promise((resolve, reject) => {
       const tx = this.db.transaction('images', 'readonly');
@@ -117,12 +138,16 @@ class StoryDB {
 
   async clearStoryImages(storyId) {
     const images = await this.getImagesByStory(storyId);
-    const tx = this.db.transaction('images', 'readwrite');
-    const store = tx.objectStore('images');
-    for (const img of images) {
-      store.delete(img.id);
-    }
-    return new Promise((resolve) => { tx.oncomplete = resolve; });
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction('images', 'readwrite');
+      const store = tx.objectStore('images');
+      for (const img of images) {
+        store.delete(img.id);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('Failed to clear story images'));
+      tx.onabort = () => reject(tx.error || new Error('Clear story images aborted'));
+    });
   }
 
   async clearAllData() {
@@ -221,6 +246,20 @@ class KhoTruyen {
     this._lastTapY = 0;
     this._lastSwipeTime = 0;
     this._singleTapTimer = null;
+
+    // Library Multi-Select & Auto-Scroll & Drive Sync v17
+    this.libraryMultiSelectMode = false;
+    this.librarySelectedIds = new Set();
+    this.batchAssignStoryIds = [];
+    this._autoScrollActive = false;
+    this._autoScrollRaf = null;
+    this._autoScrollLastTs = 0;
+    this._autoScrollCarry = 0;
+    this._autoScrollTimer = null;
+    this.driveSync =
+      typeof window !== 'undefined' && window.DriveSyncManager
+        ? new window.DriveSyncManager(this)
+        : null;
   }
 
   loadHitomiRecentTags() {
@@ -239,7 +278,7 @@ class KhoTruyen {
     const defaults = { readFilter: 'all', librarySort: 'updated' };
     try {
       const saved = JSON.parse(localStorage.getItem('khotruyen_library_prefs') || '{}');
-      const readFilter = ['all', 'reading', 'unread', 'done'].includes(saved?.readFilter)
+      const readFilter = ['all', 'reading', 'unread', 'done', 'favorite'].includes(saved?.readFilter)
         ? saved.readFilter
         : defaults.readFilter;
       const librarySort = ['updated', 'recent-read', 'name'].includes(saved?.librarySort)
@@ -260,13 +299,18 @@ class KhoTruyen {
       wakeLock: true,
       mode: 'vertical',
       tapZones: true,
+      autoScrollSpeed: 40,
     };
     try {
       const saved = JSON.parse(localStorage.getItem('khotruyen_reader_settings') || '{}');
       const merged = { ...defaults, ...(saved && typeof saved === 'object' ? saved : {}) };
-      if (!['vertical', 'single-rtl', 'single-ltr'].includes(merged.mode)) {
+      if (!['vertical', 'single-rtl', 'single-ltr', 'double'].includes(merged.mode)) {
         merged.mode = defaults.mode;
       }
+      merged.autoScrollSpeed = Math.min(
+        160,
+        Math.max(15, Number(merged.autoScrollSpeed) || defaults.autoScrollSpeed)
+      );
       return merged;
     } catch (e) {
       return defaults;
@@ -297,6 +341,7 @@ class KhoTruyen {
     this.bindEvents();
     this.showScreen('library');
     await this.loadLibrary();
+    this.checkHitomiResumeBanner();
     this.registerSW();
     this.updateStorageUI();
   }
@@ -451,7 +496,7 @@ class KhoTruyen {
   }
 
   async setReadFilter(filter) {
-    if (!['all', 'reading', 'unread', 'done'].includes(filter)) return;
+    if (!['all', 'reading', 'unread', 'done', 'favorite'].includes(filter)) return;
     this.libraryPrefs.readFilter = filter;
     this.saveLibraryPrefs();
     this.syncLibraryFilterUI();
@@ -475,6 +520,10 @@ class KhoTruyen {
     if (sortSelect) {
       sortSelect.value = librarySort;
     }
+    const multiBtn = document.getElementById('library-multiselect-btn');
+    if (multiBtn) {
+      multiBtn.classList.toggle('active', Boolean(this.libraryMultiSelectMode));
+    }
   }
 
   sortStoriesList(stories) {
@@ -496,13 +545,243 @@ class KhoTruyen {
     return list;
   }
 
+  filterBySearchTerm(term) {
+    const clean = String(term || '').trim();
+    this.searchTerm = clean;
+    const searchInput = document.getElementById('search-input');
+    if (searchInput) searchInput.value = clean;
+    this.closeModal();
+    this.loadLibrary();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  async toggleStoryFavorite(storyId) {
+    if (!storyId) return;
+    const story =
+      this.currentStory && this.currentStory.id === storyId
+        ? this.currentStory
+        : await this.db.getStory(storyId);
+    if (!story) return;
+
+    story.favorite = !story.favorite;
+    story.favoriteUpdatedAt = Date.now();
+    await this.db.addStory(story);
+
+    if (this.currentStory && this.currentStory.id === story.id) {
+      this.currentStory.favorite = story.favorite;
+      this.currentStory.favoriteUpdatedAt = story.favoriteUpdatedAt;
+      this.updateReaderFavoriteUI();
+    }
+
+    if (this.currentMenuStoryId === story.id) {
+      this.updateStoryMenuFavoriteUI(story);
+    }
+
+    this.showToast(
+      story.favorite ? 'Đã thêm vào Yêu thích ❤️' : 'Đã bỏ khỏi Yêu thích',
+      story.favorite ? 'success' : 'info'
+    );
+    await this.loadLibrary();
+  }
+
+  toggleLibraryMultiSelect(force) {
+    this.libraryMultiSelectMode =
+      typeof force === 'boolean' ? force : !this.libraryMultiSelectMode;
+    if (!this.libraryMultiSelectMode) {
+      this.librarySelectedIds.clear();
+    }
+    this.syncLibraryFilterUI();
+    this.updateMultiSelectBar();
+    this.loadLibrary();
+  }
+
+  handleStoryCardClick(storyId) {
+    if (this.libraryMultiSelectMode) {
+      this.toggleLibraryStorySelection(storyId);
+    } else {
+      this.openStory(storyId);
+    }
+  }
+
+  toggleLibraryStorySelection(storyId) {
+    if (this.librarySelectedIds.has(storyId)) {
+      this.librarySelectedIds.delete(storyId);
+    } else {
+      this.librarySelectedIds.add(storyId);
+    }
+    const card = document.querySelector(`.story-card[data-id="${storyId}"]`);
+    if (card) {
+      card.classList.toggle('multiselect-selected', this.librarySelectedIds.has(storyId));
+    }
+    this.updateMultiSelectBar();
+  }
+
+  updateMultiSelectBar() {
+    const bar = document.getElementById('library-multiselect-bar');
+    const countEl = document.getElementById('multiselect-count');
+    if (bar) {
+      bar.style.display = this.libraryMultiSelectMode ? 'flex' : 'none';
+    }
+    if (countEl) {
+      countEl.textContent = `Đã chọn ${this.librarySelectedIds.size} truyện`;
+    }
+  }
+
+  selectAllFilteredStories() {
+    for (const id of this.currentStoryOrder || []) {
+      this.librarySelectedIds.add(id);
+    }
+    document.querySelectorAll('#story-grid .story-card').forEach((card) => {
+      const id = card.dataset.id;
+      if (id && this.librarySelectedIds.has(id)) {
+        card.classList.add('multiselect-selected');
+      }
+    });
+    this.updateMultiSelectBar();
+  }
+
+  clearLibrarySelection() {
+    this.librarySelectedIds.clear();
+    document.querySelectorAll('#story-grid .story-card.multiselect-selected').forEach((card) => {
+      card.classList.remove('multiselect-selected');
+    });
+    this.updateMultiSelectBar();
+  }
+
+  async deleteSelectedStories() {
+    const ids = Array.from(this.librarySelectedIds);
+    if (ids.length === 0) {
+      this.showToast('Vui lòng chọn ít nhất 1 truyện để xoá!', 'error');
+      return;
+    }
+    if (!confirm(`Bạn có chắc muốn xoá ${ids.length} truyện đã chọn không?`)) {
+      return;
+    }
+    for (const id of ids) {
+      await this.db.deleteStory(id);
+    }
+    this.librarySelectedIds.clear();
+    this.libraryMultiSelectMode = false;
+    this.syncLibraryFilterUI();
+    this.updateMultiSelectBar();
+    await this.loadLibrary();
+    await this.updateStorageUI();
+    this.showToast(`Đã xoá ${ids.length} truyện ✓`, 'success');
+  }
+
+  async openBatchAssignCategoryModal() {
+    const ids = Array.from(this.librarySelectedIds);
+    if (ids.length === 0) {
+      this.showToast('Vui lòng chọn ít nhất 1 truyện để gán danh mục!', 'error');
+      return;
+    }
+
+    this.batchAssignStoryIds = ids;
+    this.categories = await this.db.getAllCategories();
+    this.storyAssignCategoryIds.clear();
+
+    for (const cat of this.categories) {
+      const set = new Set(cat.storyIds || []);
+      if (ids.every((id) => set.has(id))) {
+        this.storyAssignCategoryIds.add(cat.id);
+      }
+    }
+
+    const titleEl = document.getElementById('story-category-modal-title');
+    if (titleEl) titleEl.textContent = `Gán danh mục cho ${ids.length} truyện`;
+
+    const list = document.getElementById('story-category-list');
+    if (list) {
+      if (this.categories.length === 0) {
+        list.innerHTML = `
+          <div style="text-align: center; padding: 24px 10px; color: var(--text-muted); font-size: 0.85rem;">
+            Chưa có danh mục nào.<br><br>
+            <button class="btn btn-primary" style="margin: 0 auto; padding: 8px 16px; font-size: 0.8rem;" onclick="app.closeStoryCategoryModal(); app.openCategoryModal();">
+              ➕ Tạo danh mục mới
+            </button>
+          </div>
+        `;
+      } else {
+        list.innerHTML = this.categories
+          .map((cat) => {
+            const isSelected = this.storyAssignCategoryIds.has(cat.id);
+            return `
+              <div class="category-checkbox-item ${isSelected ? 'selected' : ''}" data-id="${cat.id}" onclick="app.toggleStoryCategoryAssign('${cat.id}')">
+                <span style="font-size: 1.25rem;">📁</span>
+                <div style="flex: 1; min-width: 0;">
+                  <div style="font-size: 0.88rem; font-weight: 600; color: var(--text-primary);">${this.escapeHTML(cat.name)}</div>
+                  <div style="font-size: 0.72rem; color: var(--text-muted);">${(cat.storyIds || []).length} truyện</div>
+                </div>
+                <div class="custom-checkbox">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+      }
+    }
+
+    const modal = document.getElementById('story-category-modal-overlay');
+    if (modal) modal.style.display = 'flex';
+  }
+
+  renderContinueReading(allStories) {
+    const section = document.getElementById('continue-reading-section');
+    const listEl = document.getElementById('continue-reading-list');
+    if (!section || !listEl) return;
+
+    if (this.searchTerm) {
+      section.style.display = 'none';
+      return;
+    }
+
+    const items = allStories
+      .filter((s) => {
+        const total = s.imageCount || 0;
+        const page = s.lastReadPage || 0;
+        return (s.lastReadAt || 0) > 0 && page > 1 && total > 0 && page < total;
+      })
+      .sort((a, b) => (b.lastReadAt || 0) - (a.lastReadAt || 0))
+      .slice(0, 6);
+
+    if (items.length === 0) {
+      section.style.display = 'none';
+      listEl.innerHTML = '';
+      return;
+    }
+
+    listEl.innerHTML = items
+      .map(
+        (story) => `
+      <div class="continue-card" onclick="app.openStory('${story.id}')">
+        <div class="continue-card-cover">
+          ${
+            story.coverData
+              ? `<img src="${story.coverData}" alt="${this.escapeHTML(story.name)}" loading="lazy">`
+              : '<span style="font-size: 1.4rem;">📖</span>'
+          }
+          <span class="continue-card-progress">${story.lastReadPage}/${story.imageCount}</span>
+        </div>
+        <div class="continue-card-title">${this.escapeHTML(story.name)}</div>
+      </div>
+    `
+      )
+      .join('');
+    section.style.display = 'block';
+  }
+
   async loadLibrary() {
     this.syncLibraryFilterUI();
+    this.updateMultiSelectBar();
     this.categories = await this.db.getAllCategories();
     const allStories = this.sortStoriesList(await this.db.getAllStories());
 
-    // Render category pills
+    // Render category pills & continue reading strip
     this.renderCategoryPills(allStories);
+    this.renderContinueReading(allStories);
 
     // Filter by category
     let storiesToShow = allStories;
@@ -529,17 +808,28 @@ class KhoTruyen {
       if (activeBar) activeBar.style.display = 'none';
     }
 
-    // Filter by search term
-    let filtered = this.searchTerm
-      ? storiesToShow.filter((s) => s.name.toLowerCase().includes(this.searchTerm.toLowerCase()))
+    // Filter by search term (matches name, artists, and tags)
+    const term = this.searchTerm.trim().toLowerCase();
+    let filtered = term
+      ? storiesToShow.filter((s) => {
+          if (s.name && s.name.toLowerCase().includes(term)) return true;
+          if (Array.isArray(s.artists) && s.artists.some((a) => String(a).toLowerCase().includes(term))) {
+            return true;
+          }
+          if (Array.isArray(s.tags) && s.tags.some((t) => String(t).toLowerCase().includes(term))) {
+            return true;
+          }
+          return false;
+        })
       : storiesToShow;
 
-    // Filter by read status
+    // Filter by read status / favorite
     const readFilter = this.libraryPrefs?.readFilter || 'all';
     if (readFilter !== 'all') {
       filtered = filtered.filter((s) => {
         const total = s.imageCount || 0;
         const lastPage = s.lastReadPage || 0;
+        if (readFilter === 'favorite') return Boolean(s.favorite);
         if (readFilter === 'reading') return lastPage > 1 && lastPage < total;
         if (readFilter === 'unread') return !lastPage || (lastPage <= 1 && !(total === 1 && s.lastReadAt));
         if (readFilter === 'done') return total > 0 && lastPage >= total && (total > 1 || Boolean(s.lastReadAt));
@@ -649,9 +939,11 @@ class KhoTruyen {
           Array.isArray(story.bookmarks) && story.bookmarks.length > 0
             ? `<span class="story-bookmark-badge">★ ${story.bookmarks.length}</span>`
             : '';
+        const favBadge = story.favorite ? '<span class="story-fav-badge">❤️</span>' : '';
+        const isSelected = this.libraryMultiSelectMode && this.librarySelectedIds.has(story.id);
 
         return `
-      <div class="story-card" data-id="${story.id}" onclick="app.openStory('${story.id}')" oncontextmenu="event.preventDefault(); app.showStoryMenu('${story.id}')">
+      <div class="story-card ${isSelected ? 'multiselect-selected' : ''}" data-id="${story.id}" onclick="app.handleStoryCardClick('${story.id}')" oncontextmenu="event.preventDefault(); app.showStoryMenu('${story.id}')">
         <div class="story-cover">
           ${
             story.coverData
@@ -661,6 +953,7 @@ class KhoTruyen {
                   <div class="cover-text">Chưa có ảnh bìa</div>
                 </div>`
           }
+          ${favBadge}
         </div>
         <div class="story-info">
           <div class="story-title">${this.escapeHTML(story.name)}</div>
@@ -1099,6 +1392,18 @@ class KhoTruyen {
     return mode === 'single-rtl' || mode === 'single-ltr';
   }
 
+  isDoublePageMode() {
+    return (this.readerSettings?.mode || 'vertical') === 'double';
+  }
+
+  isPagedMode() {
+    return this.isSinglePageMode() || this.isDoublePageMode();
+  }
+
+  isPagedAtEnd(page, total) {
+    return this.isDoublePageMode() ? page + 1 >= total : page >= total;
+  }
+
   toggleReaderSettings(forceState) {
     const panel = document.getElementById('reader-settings-panel');
     if (!panel) return;
@@ -1129,21 +1434,32 @@ class KhoTruyen {
     } else if (key === 'mode') {
       const readerScreen = document.getElementById('screen-reader');
       if (readerScreen?.classList.contains('active') && this.currentStory) {
+        const wasAuto = this._autoScrollActive;
+        this.stopReaderAutoScroll();
         this.syncReaderModeView();
+        if (wasAuto) this.toggleReaderAutoScroll(true);
       }
+    } else if (key === 'autoScrollSpeed' && this._autoScrollActive && this.isPagedMode()) {
+      this.stopReaderAutoScroll();
+      this.toggleReaderAutoScroll(true);
     }
   }
 
   applyReaderSettings() {
     const screen = document.getElementById('screen-reader');
     const content = document.getElementById('reader-content');
-    const { width, gap, brightness, warmth, wakeLock, mode, tapZones } = this.readerSettings;
-    const activeMode = ['vertical', 'single-rtl', 'single-ltr'].includes(mode) ? mode : 'vertical';
+    const { width, gap, brightness, warmth, wakeLock, mode, tapZones, autoScrollSpeed } =
+      this.readerSettings;
+    const activeMode = ['vertical', 'single-rtl', 'single-ltr', 'double'].includes(mode)
+      ? mode
+      : 'vertical';
     const isSingle = activeMode === 'single-rtl' || activeMode === 'single-ltr';
+    const isDouble = activeMode === 'double';
 
     if (screen) {
-      screen.classList.toggle('reader-mode-vertical', !isSingle);
+      screen.classList.toggle('reader-mode-vertical', !isSingle && !isDouble);
       screen.classList.toggle('reader-mode-single', isSingle);
+      screen.classList.toggle('reader-mode-double', isDouble);
       if (width) {
         screen.style.setProperty('--reader-max-width', width);
       } else {
@@ -1190,6 +1506,105 @@ class KhoTruyen {
 
     const tapZonesToggle = document.getElementById('reader-tapzones-toggle');
     if (tapZonesToggle) tapZonesToggle.checked = tapZones !== false;
+
+    const safeSpeed = Math.min(160, Math.max(15, Number(autoScrollSpeed) || 40));
+    const speedSlider = document.getElementById('reader-autoscroll-speed');
+    const speedVal = document.getElementById('reader-autoscroll-speed-val');
+    if (speedSlider) speedSlider.value = String(safeSpeed);
+    if (speedVal) speedVal.textContent = `${safeSpeed} px/s`;
+
+    const autoToggle = document.getElementById('reader-autoscroll-toggle');
+    if (autoToggle) autoToggle.checked = Boolean(this._autoScrollActive);
+  }
+
+  stopReaderAutoScroll() {
+    this._autoScrollActive = false;
+    if (this._autoScrollRaf) {
+      cancelAnimationFrame(this._autoScrollRaf);
+      this._autoScrollRaf = null;
+    }
+    if (this._autoScrollTimer) {
+      clearInterval(this._autoScrollTimer);
+      this._autoScrollTimer = null;
+    }
+    this._autoScrollLastTs = 0;
+    this._autoScrollCarry = 0;
+
+    const toggle = document.getElementById('reader-autoscroll-toggle');
+    if (toggle) toggle.checked = false;
+    const pill = document.getElementById('reader-autoscroll-pill');
+    if (pill) pill.style.display = 'none';
+  }
+
+  toggleReaderAutoScroll(forceState) {
+    const shouldStart = typeof forceState === 'boolean' ? forceState : !this._autoScrollActive;
+    if (!shouldStart) {
+      this.stopReaderAutoScroll();
+      return;
+    }
+
+    const readerScreen = document.getElementById('screen-reader');
+    if (!readerScreen?.classList.contains('active') || !this.currentStory) {
+      this.stopReaderAutoScroll();
+      return;
+    }
+
+    this.stopReaderAutoScroll();
+    this._autoScrollActive = true;
+
+    const toggle = document.getElementById('reader-autoscroll-toggle');
+    if (toggle) toggle.checked = true;
+    const pill = document.getElementById('reader-autoscroll-pill');
+    if (pill) pill.style.display = 'inline-flex';
+
+    if (this.isPagedMode()) {
+      const speed = Math.min(160, Math.max(15, Number(this.readerSettings?.autoScrollSpeed) || 40));
+      const intervalMs = Math.round(Math.max(1500, Math.min(10000, (180 / speed) * 2000)));
+      this._autoScrollTimer = setInterval(() => {
+        const total = this._readerImages.length || 1;
+        if (this.isPagedAtEnd(this._readerCurrentPage || 1, total)) {
+          this.stopReaderAutoScroll();
+          return;
+        }
+        this.stepReaderPage(1);
+      }, intervalMs);
+    } else {
+      this._autoScrollLastTs = performance.now();
+      this._autoScrollCarry = 0;
+      const tick = (ts) => {
+        if (!this._autoScrollActive || this.isPagedMode()) return;
+        const dt = Math.min(0.1, Math.max(0, (ts - this._autoScrollLastTs) / 1000));
+        this._autoScrollLastTs = ts;
+        const speed = Math.min(160, Math.max(15, Number(this.readerSettings?.autoScrollSpeed) || 40));
+        this._autoScrollCarry += speed * dt;
+        const px = Math.floor(this._autoScrollCarry);
+        if (px >= 1) {
+          window.scrollBy(0, px);
+          this._autoScrollCarry -= px;
+        }
+        if (window.scrollY + window.innerHeight >= document.body.scrollHeight - 2) {
+          this.stopReaderAutoScroll();
+          return;
+        }
+        this._autoScrollRaf = requestAnimationFrame(tick);
+      };
+      this._autoScrollRaf = requestAnimationFrame(tick);
+    }
+  }
+
+  toggleCurrentStoryFavorite() {
+    if (this.currentStory?.id) {
+      this.toggleStoryFavorite(this.currentStory.id);
+    }
+  }
+
+  updateReaderFavoriteUI() {
+    const btn = document.getElementById('reader-favorite-btn');
+    if (!btn) return;
+    const isFav = Boolean(this.currentStory?.favorite);
+    btn.classList.toggle('favorited', isFav);
+    btn.textContent = isFav ? '❤️' : '♡';
+    btn.title = isFav ? 'Bỏ khỏi Yêu thích' : 'Thêm vào Yêu thích';
   }
 
   syncReaderModeView() {
@@ -1198,21 +1613,25 @@ class KhoTruyen {
     const total = this._readerImages.length || 1;
     const page = Math.max(1, Math.min(this._readerCurrentPage || 1, total));
     const isSingle = this.isSinglePageMode();
+    const isDouble = this.isDoublePageMode();
+    const isPaged = isSingle || isDouble;
 
     content.querySelectorAll('.reader-page-wrap').forEach((wrap) => {
+      const p = Number(wrap.dataset.page);
       wrap.classList.remove('zoomed');
       wrap.scrollLeft = 0;
-      wrap.classList.toggle('active-single-page', isSingle && Number(wrap.dataset.page) === page);
+      wrap.classList.toggle('active-single-page', isSingle && p === page);
+      wrap.classList.toggle('active-double-page', isDouble && (p === page || p === page + 1));
     });
 
     const endNav = document.getElementById('reader-end-nav');
     if (endNav) {
-      endNav.classList.toggle('show-in-single', isSingle && page >= total);
+      endNav.classList.toggle('show-in-single', isPaged && this.isPagedAtEnd(page, total));
     }
 
     this.updateReaderWindow(page);
 
-    if (isSingle) {
+    if (isPaged) {
       window.scrollTo(0, 0);
       this.updateReaderProgressBar();
     } else {
@@ -1291,10 +1710,11 @@ class KhoTruyen {
 
     const center = Math.max(1, Math.min(Number(centerPage) || 1, total));
     const isSingle = this.isSinglePageMode();
-    const mountStart = Math.max(1, center - (isSingle ? 2 : 4));
-    const mountEnd = Math.min(total, center + (isSingle ? 3 : 6));
-    const keepStart = Math.max(1, center - (isSingle ? 3 : 6));
-    const keepEnd = Math.min(total, center + (isSingle ? 4 : 8));
+    const isDouble = this.isDoublePageMode();
+    const mountStart = Math.max(1, center - (isSingle || isDouble ? 2 : 4));
+    const mountEnd = Math.min(total, center + (isDouble ? 4 : isSingle ? 3 : 6));
+    const keepStart = Math.max(1, center - (isDouble ? 4 : isSingle ? 3 : 6));
+    const keepEnd = Math.min(total, center + (isDouble ? 6 : isSingle ? 4 : 8));
 
     const wraps = content.querySelectorAll('.reader-page-wrap');
     wraps.forEach((wrap) => {
@@ -1389,7 +1809,7 @@ class KhoTruyen {
     const total = this._readerImages.length || story.imageCount || 1;
     const page = Math.max(1, Math.min(this._readerCurrentPage || 1, total));
     let ratio = 0;
-    if (this.isSinglePageMode()) {
+    if (this.isPagedMode()) {
       ratio = total > 1 ? (page - 1) / (total - 1) : 1;
     } else {
       const scrollHeight = document.body.scrollHeight - window.innerHeight;
@@ -1565,7 +1985,7 @@ class KhoTruyen {
       if (imgEl) nearImgs.push(imgEl);
     }
     await this.waitForImagesSettled(nearImgs, 350);
-    if (this._readerSessionId !== sessionId || this.isSinglePageMode() || this._isScrubbing) return;
+    if (this._readerSessionId !== sessionId || this.isPagedMode() || this._isScrubbing) return;
     const wrap = content.querySelector(`.reader-page-wrap[data-page="${page}"]`);
     if (wrap) {
       wrap.scrollIntoView({ behavior: 'auto', block: 'start' });
@@ -1594,18 +2014,22 @@ class KhoTruyen {
     if (scrubber) scrubber.value = String(targetPage);
 
     const content = document.getElementById('reader-content');
-    if (this.isSinglePageMode()) {
+    const isSingle = this.isSinglePageMode();
+    const isDouble = this.isDoublePageMode();
+
+    if (isSingle || isDouble) {
       if (content) {
         content.querySelectorAll('.reader-page-wrap').forEach((wrap) => {
-          const isTarget = Number(wrap.dataset.page) === targetPage;
-          wrap.classList.toggle('active-single-page', isTarget);
+          const p = Number(wrap.dataset.page);
+          wrap.classList.toggle('active-single-page', isSingle && p === targetPage);
+          wrap.classList.toggle('active-double-page', isDouble && (p === targetPage || p === targetPage + 1));
           wrap.classList.remove('zoomed');
           wrap.scrollLeft = 0;
         });
       }
       const endNav = document.getElementById('reader-end-nav');
       if (endNav) {
-        endNav.classList.toggle('show-in-single', targetPage >= total);
+        endNav.classList.toggle('show-in-single', this.isPagedAtEnd(targetPage, total));
       }
       window.scrollTo(0, 0);
       this.updateReaderWindow(targetPage);
@@ -1624,25 +2048,35 @@ class KhoTruyen {
 
   stepReaderPage(delta) {
     const total = this._readerImages.length || 1;
-    const next = (this._readerCurrentPage || 1) + delta;
-    if (next < 1) {
-      this.showToast('Đang ở trang đầu tiên!', 'info');
+    const current = this._readerCurrentPage || 1;
+    const step = this.isDoublePageMode() ? 2 : 1;
+
+    if (delta < 0) {
+      if (current <= 1) {
+        this.showToast('Đang ở trang đầu tiên!', 'info');
+        return;
+      }
+      this.goToReaderPage(Math.max(1, current - step));
       return;
     }
-    if (next > total) {
-      this.showToast('Đã đến trang cuối!', 'info');
-      return;
+
+    if (delta > 0) {
+      if (this.isPagedAtEnd(current, total)) {
+        this.showToast('Đã đến trang cuối!', 'info');
+        return;
+      }
+      this.goToReaderPage(Math.min(total, current + step));
     }
-    this.goToReaderPage(next);
   }
 
   updateReaderProgressBar() {
     const progressBar = document.getElementById('reader-progress');
     if (!progressBar) return;
-    if (this.isSinglePageMode()) {
+    if (this.isPagedMode()) {
       const total = this._readerImages.length || 1;
       const page = Math.max(1, Math.min(this._readerCurrentPage || 1, total));
-      progressBar.style.width = `${(page / total) * 100}%`;
+      const shownEnd = this.isDoublePageMode() ? Math.min(total, page + 1) : page;
+      progressBar.style.width = `${(shownEnd / total) * 100}%`;
       return;
     }
     const scrollTop = window.scrollY;
@@ -1664,6 +2098,7 @@ class KhoTruyen {
     const sessionId = ++this._readerSessionId;
     this._isExitingReader = false;
     this._allowPopstateExit = false;
+    this.stopReaderAutoScroll();
 
     // Remember library scroll position (only when entering from library) and current story ID
     const readerScreen = document.getElementById('screen-reader');
@@ -1705,15 +2140,21 @@ class KhoTruyen {
     // Render lightweight empty shells; ObjectURLs & <img> are mounted lazily by updateReaderWindow()
     const content = document.getElementById('reader-content');
     const isSingle = this.isSinglePageMode();
+    const isDouble = this.isDoublePageMode();
+    const isPaged = isSingle || isDouble;
     const pagesHtml = images
       .map((_, idx) => {
         const pageNum = idx + 1;
-        const activeClass = isSingle && pageNum === resumePage ? ' active-single-page' : '';
+        const activeClass = isSingle && pageNum === resumePage
+          ? ' active-single-page'
+          : isDouble && (pageNum === resumePage || pageNum === resumePage + 1)
+            ? ' active-double-page'
+            : '';
         return `<div class="reader-page-wrap${activeClass}" data-page="${pageNum}"></div>`;
       })
       .join('');
 
-    const endNavShowClass = isSingle && resumePage >= images.length ? ' show-in-single' : '';
+    const endNavShowClass = isPaged && this.isPagedAtEnd(resumePage, images.length) ? ' show-in-single' : '';
     const endNavHtml = `
       <div class="reader-end-nav${endNavShowClass}" id="reader-end-nav">
         <div class="reader-end-title">Hết truyện "${this.escapeHTML(story.name)}"</div>
@@ -1731,6 +2172,7 @@ class KhoTruyen {
     this.applyReaderSettings();
     this.showScreen('reader');
     this.updateBookmarkUI();
+    this.updateReaderFavoriteUI();
 
     // Update reader header/footer visibility & reset settings panel
     document.getElementById('reader-header').classList.remove('hidden');
@@ -1746,7 +2188,7 @@ class KhoTruyen {
     // Resume exact reading position if previously read past page 1
     if (resumePage > 1) {
       this.showToast(`Tiếp tục từ trang ${resumePage} / ${images.length}`, 'info');
-      if (isSingle) {
+      if (isPaged) {
         window.scrollTo(0, 0);
         this._isResuming = false;
         this.updateReaderProgressBar();
@@ -1798,7 +2240,7 @@ class KhoTruyen {
     if ('IntersectionObserver' in window) {
       this._readerObserver = new IntersectionObserver(
         (entries) => {
-          if (this._isScrubbing || this._isResuming || this.isSinglePageMode()) return;
+          if (this._isScrubbing || this._isResuming || this.isPagedMode()) return;
           for (const entry of entries) {
             if (entry.isIntersecting) {
               const page = Number(entry.target.dataset.page);
@@ -1822,7 +2264,7 @@ class KhoTruyen {
 
     let ticking = false;
     const scrollHandler = () => {
-      if (this.isSinglePageMode()) return;
+      if (this.isPagedMode()) return;
       if (!ticking) {
         requestAnimationFrame(() => {
           this.updateReaderProgressBar();
@@ -1863,6 +2305,7 @@ class KhoTruyen {
     this._allowPopstateExit = false;
 
     try {
+      this.stopReaderAutoScroll();
       await this.saveReadingProgress(true);
 
       if (triggerHistoryBack && history.state && history.state.screen === 'reader') {
@@ -1912,12 +2355,55 @@ class KhoTruyen {
   }
 
   // ==================== STORY MENU ====================
+  updateStoryMenuFavoriteUI(story) {
+    const iconEl = document.getElementById('modal-favorite-icon');
+    const labelEl = document.getElementById('modal-favorite-label');
+    const isFav = Boolean(story?.favorite);
+    if (iconEl) iconEl.textContent = isFav ? '❤️' : '♡';
+    if (labelEl) labelEl.textContent = isFav ? 'Bỏ khỏi Yêu thích' : 'Thêm vào Yêu thích';
+  }
+
   showStoryMenu(storyId) {
     this.currentMenuStoryId = storyId;
     this.db.getStory(storyId).then((story) => {
+      if (!story) return;
       document.getElementById('modal-story-name').textContent = story.name;
+      this.updateStoryMenuFavoriteUI(story);
+
+      const metaEl = document.getElementById('modal-story-meta');
+      if (metaEl) {
+        const artists = Array.isArray(story.artists) ? story.artists.filter(Boolean) : [];
+        const tags = Array.isArray(story.tags) ? story.tags.filter(Boolean) : [];
+        const escapeJsStr = (s) =>
+          this.escapeHTML(String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+
+        const chips = [
+          ...artists.slice(0, 4).map((a) => ({ label: `✍️ ${a}`, query: a })),
+          ...tags.slice(0, 10).map((t) => ({ label: t, query: t })),
+        ];
+
+        if (chips.length > 0) {
+          metaEl.innerHTML = chips
+            .map(
+              (c) =>
+                `<button type="button" class="meta-tag-chip" onclick="app.filterBySearchTerm('${escapeJsStr(c.query)}')">${this.escapeHTML(c.label)}</button>`
+            )
+            .join('');
+          metaEl.style.display = 'flex';
+        } else {
+          metaEl.innerHTML = '';
+          metaEl.style.display = 'none';
+        }
+      }
+
       document.getElementById('modal-overlay').style.display = 'flex';
     });
+  }
+
+  menuToggleFavorite() {
+    if (this.currentMenuStoryId) {
+      this.toggleStoryFavorite(this.currentMenuStoryId);
+    }
   }
 
   closeModal() {
@@ -2139,6 +2625,8 @@ class KhoTruyen {
     const storyId = this.currentMenuStoryId;
     if (!storyId) return;
 
+    this.batchAssignStoryIds = [];
+    this.storyAssignTargetId = storyId;
     this.closeModal(); // Close main story context menu
 
     const story = await this.db.getStory(storyId);
@@ -2212,7 +2700,26 @@ class KhoTruyen {
   }
 
   async saveStoryCategories() {
-    const storyId = this.currentMenuStoryId;
+    if (Array.isArray(this.batchAssignStoryIds) && this.batchAssignStoryIds.length > 0) {
+      const targetIds = this.batchAssignStoryIds;
+      for (const cat of this.categories) {
+        cat.storyIds = cat.storyIds || [];
+        if (this.storyAssignCategoryIds.has(cat.id)) {
+          const nextIds = Array.from(new Set([...cat.storyIds, ...targetIds]));
+          if (nextIds.length !== cat.storyIds.length) {
+            cat.storyIds = nextIds;
+            cat.updatedAt = Date.now();
+            await this.db.addCategory(cat);
+          }
+        }
+      }
+      this.closeStoryCategoryModal();
+      await this.loadLibrary();
+      this.showToast(`Đã gán danh mục cho ${targetIds.length} truyện ✓`, 'success');
+      return;
+    }
+
+    const storyId = this.storyAssignTargetId || this.currentMenuStoryId;
     if (!storyId) {
       this.closeStoryCategoryModal();
       return;
@@ -2240,6 +2747,8 @@ class KhoTruyen {
   closeStoryCategoryModal() {
     const modal = document.getElementById('story-category-modal-overlay');
     if (modal) modal.style.display = 'none';
+    this.batchAssignStoryIds = [];
+    this.storyAssignTargetId = null;
   }
 
   // ==================== BACKUP & RESTORE ====================
@@ -2299,6 +2808,45 @@ class KhoTruyen {
     this.showToast('Đã lưu cấu hình Google Drive ✓', 'success');
   }
 
+  _ensureDriveSync() {
+    if (!this.driveSync && typeof window !== 'undefined' && window.DriveSyncManager) {
+      this.driveSync = new window.DriveSyncManager(this);
+    }
+    if (!this.driveSync) {
+      this.showToast('Không thể khởi tạo trình đồng bộ Drive!', 'error');
+      return null;
+    }
+    return this.driveSync;
+  }
+
+  async runDriveIncrementalBackup() {
+    const sync = this._ensureDriveSync();
+    if (sync) return sync.runIncrementalBackup();
+  }
+
+  async runDriveProgressSync() {
+    const sync = this._ensureDriveSync();
+    if (sync) return sync.runProgressSync();
+  }
+
+  async openDriveSelectiveRestore() {
+    const sync = this._ensureDriveSync();
+    if (sync) return sync.openSelectiveRestore();
+  }
+
+  selectDriveMissingStories() {
+    this._ensureDriveSync()?.selectMissing();
+  }
+
+  selectAllDriveStories(flag) {
+    this._ensureDriveSync()?.selectAll(Boolean(flag));
+  }
+
+  async restoreSelectedDriveStories() {
+    const sync = this._ensureDriveSync();
+    if (sync) return sync.restoreSelected();
+  }
+
   toggleGDriveGuide() {
     const guide = document.getElementById('gdrive-guide-content');
     if (guide) {
@@ -2321,11 +2869,16 @@ class KhoTruyen {
     }
   }
 
-  initGoogleAuth() {
+  initGoogleAuth(forceRefresh = false) {
     return new Promise((resolve, reject) => {
       const clientId = (this.gdriveClientId || localStorage.getItem('khotruyen_gdrive_client_id') || '').trim();
       if (!clientId) {
         return reject(new Error('Vui lòng nhập Google Client ID trong phần cài đặt sao lưu Google Drive!'));
+      }
+
+      if (forceRefresh) {
+        this.gdriveAccessToken = null;
+        this.gdriveTokenExpiresAt = 0;
       }
 
       if (this.gdriveAccessToken && this.gdriveTokenExpiresAt > Date.now() + 60000) {
@@ -2564,33 +3117,36 @@ class KhoTruyen {
       await this.db.addStory(story);
     }
 
-    // Restore images (stored as Blobs, skipping images of duplicate stories)
+    // Restore images (stored as Blobs in batches of 15, skipping images of duplicate stories)
     const allImages = Array.isArray(data.images) ? data.images : [];
     const imagesToRestore = allImages.filter((img) => !skippedStoryIds.has(img.storyId));
     let restoredImgs = 0;
     const totalImgs = imagesToRestore.length;
+    const BATCH_SIZE = 15;
 
-    for (const img of imagesToRestore) {
-      let blobData = null;
-      if (typeof img.data === 'string' && img.data.startsWith('data:')) {
-        blobData = await this.dataUrlToBlob(img.data);
-      } else if (img.data instanceof Blob) {
-        blobData = img.data;
+    for (let i = 0; i < totalImgs; i += BATCH_SIZE) {
+      const slice = imagesToRestore.slice(i, i + BATCH_SIZE);
+      const batchRecords = [];
+      for (const img of slice) {
+        let blobData = null;
+        if (typeof img.data === 'string' && img.data.startsWith('data:')) {
+          blobData = await this.dataUrlToBlob(img.data);
+        } else if (img.data instanceof Blob) {
+          blobData = img.data;
+        }
+        batchRecords.push({
+          id: img.id || this.generateId(),
+          storyId: img.storyId,
+          name: img.name,
+          data: blobData || img.data,
+          order: img.order || 0,
+        });
       }
 
-      await this.db.addImage({
-        id: img.id || this.generateId(),
-        storyId: img.storyId,
-        name: img.name,
-        data: blobData || img.data,
-        order: img.order || 0,
-      });
-
-      restoredImgs++;
-      if (restoredImgs % 5 === 0 || restoredImgs === totalImgs) {
-        const percent = Math.round(50 + (restoredImgs / Math.max(1, totalImgs)) * 48);
-        this.showBackupProgress(`Đang nạp ảnh: ${restoredImgs} / ${totalImgs}...`, percent);
-      }
+      await this.db.addImagesBatch(batchRecords, BATCH_SIZE);
+      restoredImgs += batchRecords.length;
+      const percent = Math.round(50 + (restoredImgs / Math.max(1, totalImgs)) * 48);
+      this.showBackupProgress(`Đang nạp ảnh: ${restoredImgs} / ${totalImgs}...`, percent);
     }
 
     this.showBackupProgress('Khôi phục hoàn tất!', 100);
@@ -3275,6 +3831,8 @@ class KhoTruyen {
       }
       select.innerHTML = html;
     }
+
+    this.checkHitomiResumeBanner();
 
     const modal = document.getElementById('hitomi-modal-overlay');
     if (modal) modal.style.display = 'flex';
@@ -4199,17 +4757,167 @@ class KhoTruyen {
     }
   }
 
-  async startHitomiDownload() {
-    const selectedGalleries = this.hitomiScannedGalleries.filter((g) =>
-      this.hitomiSelectedGalleryIds.has(g.id)
+  loadHitomiQueue() {
+    try {
+      const q = JSON.parse(localStorage.getItem('khotruyen_hitomi_queue') || 'null');
+      if (!q || !Array.isArray(q.items)) return null;
+      return q;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  saveHitomiQueue(queue) {
+    if (!queue) return;
+    queue.updatedAt = Date.now();
+    try {
+      localStorage.setItem('khotruyen_hitomi_queue', JSON.stringify(queue));
+    } catch (e) {}
+  }
+
+  clearHitomiQueue() {
+    try {
+      localStorage.removeItem('khotruyen_hitomi_queue');
+    } catch (e) {}
+  }
+
+  checkHitomiResumeBanner() {
+    const queue = this.loadHitomiQueue();
+    const libBanner = document.getElementById('hitomi-resume-banner');
+    const modalBanner = document.getElementById('hitomi-modal-resume-banner');
+
+    const remaining = queue
+      ? queue.items.filter((it) => it && it.status !== 'done')
+      : [];
+
+    if (!queue || remaining.length === 0) {
+      if (queue) this.clearHitomiQueue();
+      if (libBanner) libBanner.style.display = 'none';
+      if (modalBanner) modalBanner.style.display = 'none';
+      return;
+    }
+
+    const total = queue.items.length;
+    const failedCount = remaining.filter((it) => it.status === 'failed').length;
+    const titleEl = document.getElementById('hitomi-resume-title');
+    const subEl = document.getElementById('hitomi-resume-sub');
+    const modalTextEl = document.getElementById('hitomi-modal-resume-text');
+
+    if (titleEl) {
+      titleEl.textContent = `⏳ Còn ${remaining.length}/${total} bộ Hitomi chưa tải xong`;
+    }
+    if (subEl) {
+      subEl.textContent = failedCount > 0
+        ? `${queue.scannedTitle || 'Hitomi'} • ${failedCount} bộ lỗi trước đó — bấm Tải tiếp để khôi phục`
+        : `${queue.scannedTitle || 'Hitomi'} — bấm Tải tiếp để hoàn tất hàng đợi`;
+    }
+    if (modalTextEl) {
+      modalTextEl.textContent = `Còn ${remaining.length}/${total} bộ "${queue.scannedTitle || 'Hitomi'}" đang chờ tải tiếp.`;
+    }
+
+    if (libBanner) libBanner.style.display = 'flex';
+    if (modalBanner) modalBanner.style.display = 'flex';
+  }
+
+  clearHitomiQueuePrompt() {
+    if (!confirm('Bạn có chắc muốn xoá hàng đợi tải Hitomi đang dở không?')) {
+      return;
+    }
+    this.clearHitomiQueue();
+    this.checkHitomiResumeBanner();
+    this.showToast('Đã xoá hàng đợi tải ✓', 'info');
+  }
+
+  async resumeHitomiQueue() {
+    if (this.hitomiAbortController) {
+      await this.openHitomiModal();
+      return;
+    }
+
+    const queue = this.loadHitomiQueue();
+    if (!queue || !Array.isArray(queue.items) || queue.items.length === 0) {
+      this.clearHitomiQueue();
+      this.checkHitomiResumeBanner();
+      return;
+    }
+
+    const existingStories = await this.db.getAllStories();
+    const existingHitomiIds = new Set(
+      existingStories.map((s) => String(s.hitomiGalleryId || '')).filter(Boolean)
     );
+
+    for (const item of queue.items) {
+      if (existingHitomiIds.has(String(item.id))) {
+        item.status = 'done';
+        item.error = '';
+      }
+    }
+
+    const pendingItems = queue.items.filter((it) => it.status !== 'done');
+    if (pendingItems.length === 0) {
+      this.clearHitomiQueue();
+      this.checkHitomiResumeBanner();
+      this.showToast('Tất cả bộ trong hàng đợi đã có sẵn trong kho ✓', 'success');
+      return;
+    }
+
+    this.saveHitomiQueue(queue);
+    this.hitomiScannedTitle = queue.scannedTitle || 'Hitomi';
+
+    // Open modal so user sees progress card cleanly
+    const modal = document.getElementById('hitomi-modal-overlay');
+    if (modal) modal.style.display = 'flex';
+    const progressCard = document.getElementById('hitomi-progress-card');
+    if (progressCard) progressCard.style.display = 'flex';
+
+    await this.startHitomiDownload(queue);
+  }
+
+  async startHitomiDownload(resumeQueue = null) {
+    let queue = resumeQueue;
+    let selectedGalleries;
+    let selectedCatId;
+    let detectedArtistName = '';
+
+    if (queue && Array.isArray(queue.items)) {
+      selectedGalleries = queue.items.filter((it) => it.status !== 'done');
+      selectedCatId = queue.selectedCatId ?? '';
+      detectedArtistName = queue.detectedArtistName || '';
+      if (queue.scannedTitle) this.hitomiScannedTitle = queue.scannedTitle;
+    } else {
+      selectedGalleries = this.hitomiScannedGalleries.filter((g) =>
+        this.hitomiSelectedGalleryIds.has(g.id)
+      );
+      selectedCatId = document.getElementById('hitomi-category-select')?.value ?? '';
+    }
 
     if (selectedGalleries.length === 0) {
       this.showToast('Vui lòng chọn ít nhất 1 bộ truyện để tải!', 'error');
       return;
     }
 
-    const selectedCatId = document.getElementById('hitomi-category-select')?.value ?? '';
+    if (!queue) {
+      queue = {
+        selectedCatId,
+        scannedTitle: this.hitomiScannedTitle || '',
+        detectedArtistName: '',
+        items: selectedGalleries.map((g) => ({
+          id: g.id,
+          title: g.title,
+          artists: Array.isArray(g.artists) ? g.artists : [],
+          tags: Array.isArray(g.tags) ? g.tags : [],
+          language: g.language || '',
+          pageCount: g.pageCount || 0,
+          coverThumbUrl: g.coverThumbUrl || '',
+          status: 'pending',
+          error: '',
+        })),
+        updatedAt: Date.now(),
+      };
+      this.saveHitomiQueue(queue);
+    }
+    this.checkHitomiResumeBanner();
+
     const progressCard = document.getElementById('hitomi-progress-card');
     const startBtn = document.getElementById('hitomi-start-btn');
     const footerBtn = document.getElementById('hitomi-start-btn-footer');
@@ -4229,14 +4937,17 @@ class KhoTruyen {
     let completedGalleries = 0;
     const totalGalleries = selectedGalleries.length;
     const createdStoryIds = [];
-    let detectedArtistName = '';
     let categoriesAssigned = false;
+
+    const findQueueItem = (id) =>
+      queue.items.find((it) => String(it.id) === String(id));
 
     try {
       for (let gIdx = 0; gIdx < totalGalleries; gIdx++) {
         if (signal.aborted) break;
 
         const gItem = selectedGalleries[gIdx];
+        const qItem = findQueueItem(gItem.id);
         this.updateDownloadProgress({
           gIdx,
           totalGalleries,
@@ -4250,6 +4961,11 @@ class KhoTruyen {
         const gRes = await fetch(`${this.hitomiProxyUrl}/api/gallery?id=${gItem.id}`, { signal });
         if (!gRes.ok) {
           console.warn(`Could not load details for gallery #${gItem.id}`);
+          if (qItem) {
+            qItem.status = 'failed';
+            qItem.error = `HTTP ${gRes.status}`;
+            this.saveHitomiQueue(queue);
+          }
           continue;
         }
 
@@ -4258,11 +4974,25 @@ class KhoTruyen {
 
         if (imagesList.length === 0) {
           console.warn(`Gallery #${gItem.id} has no images`);
+          if (qItem) {
+            qItem.status = 'failed';
+            qItem.error = 'Không có ảnh';
+            this.saveHitomiQueue(queue);
+          }
           continue;
         }
 
-        if (galleryData.artists && galleryData.artists.length > 0 && !detectedArtistName) {
-          detectedArtistName = galleryData.artists[0];
+        const galleryArtists = Array.isArray(galleryData.artists) && galleryData.artists.length > 0
+          ? galleryData.artists
+          : (Array.isArray(gItem.artists) ? gItem.artists : []);
+        const galleryTags = Array.isArray(galleryData.tags) && galleryData.tags.length > 0
+          ? galleryData.tags
+          : (Array.isArray(gItem.tags) ? gItem.tags : []);
+        const galleryLanguage = galleryData.language || gItem.language || '';
+
+        if (galleryArtists.length > 0 && !detectedArtistName) {
+          detectedArtistName = galleryArtists[0];
+          queue.detectedArtistName = detectedArtistName;
         }
 
         const storyId = this.generateId();
@@ -4363,13 +5093,16 @@ class KhoTruyen {
             coverBlob = null;
           }
 
-          // 4. Save story metadata (including hitomiGalleryId for future duplicate detection!)
+          // 4. Save story metadata (including artists, tags, language, hitomiGalleryId)
           const story = {
             id: storyId,
             name: galleryData.title || gItem.title,
             coverData: coverData,
             imageCount: savedImagesCount,
             hitomiGalleryId: gItem.id,
+            artists: galleryArtists,
+            tags: galleryTags,
+            language: galleryLanguage,
             createdAt: now + gIdx,
             updatedAt: now + gIdx,
           };
@@ -4378,6 +5111,12 @@ class KhoTruyen {
           storySaved = true;
           createdStoryIds.push(storyId);
           completedGalleries++;
+
+          if (qItem) {
+            qItem.status = 'done';
+            qItem.error = '';
+            this.saveHitomiQueue(queue);
+          }
 
           // Mark as duplicate in active scanned list so UI updates immediately
           gItem.isDuplicate = true;
@@ -4392,6 +5131,11 @@ class KhoTruyen {
           }
           if (signal.aborted) {
             break;
+          }
+          if (qItem) {
+            qItem.status = 'failed';
+            qItem.error = galleryErr.message || 'Lỗi tải truyện';
+            this.saveHitomiQueue(queue);
           }
           throw galleryErr;
         }
@@ -4451,7 +5195,13 @@ class KhoTruyen {
           console.warn('Could not assign completed stories to category after partial download:', assignErr);
         }
       }
+      if (queue && queue.items.every((it) => it.status === 'done')) {
+        this.clearHitomiQueue();
+      } else if (queue) {
+        this.saveHitomiQueue(queue);
+      }
       this.hitomiAbortController = null;
+      this.checkHitomiResumeBanner();
       if (startBtn) startBtn.disabled = false;
       if (footerBtn) footerBtn.disabled = false;
       setTimeout(() => this.hideFloatingProgress(), 4000);
@@ -4558,11 +5308,11 @@ class KhoTruyen {
       readerContent.addEventListener(
         'touchstart',
         (e) => {
-          if (!this.isSinglePageMode() || e.touches.length !== 1) {
+          if (!this.isPagedMode() || e.touches.length !== 1) {
             swipeTracking = false;
             return;
           }
-          const zoomedWrap = readerContent.querySelector('.reader-page-wrap.active-single-page.zoomed');
+          const zoomedWrap = readerContent.querySelector('.reader-page-wrap.zoomed');
           if (zoomedWrap) {
             swipeTracking = false;
             return;
@@ -4578,9 +5328,9 @@ class KhoTruyen {
       readerContent.addEventListener(
         'touchend',
         (e) => {
-          if (!swipeTracking || !this.isSinglePageMode() || e.changedTouches.length !== 1) return;
+          if (!swipeTracking || !this.isPagedMode() || e.changedTouches.length !== 1) return;
           swipeTracking = false;
-          const zoomedWrap = readerContent.querySelector('.reader-page-wrap.active-single-page.zoomed');
+          const zoomedWrap = readerContent.querySelector('.reader-page-wrap.zoomed');
           if (zoomedWrap) return;
 
           const dx = e.changedTouches[0].clientX - swipeStartX;
@@ -4629,7 +5379,7 @@ class KhoTruyen {
           if (this.readerSettings?.tapZones !== false) {
             const ratioX = tapX / Math.max(1, window.innerWidth);
             if (ratioX < 0.25) {
-              if (this.isSinglePageMode()) {
+              if (this.isPagedMode()) {
                 this.stepReaderPage(this.readerSettings.mode === 'single-rtl' ? 1 : -1);
               } else {
                 window.scrollBy({ top: -Math.round(window.innerHeight * 0.82), behavior: 'smooth' });
@@ -4637,7 +5387,7 @@ class KhoTruyen {
               return;
             }
             if (ratioX > 0.75) {
-              if (this.isSinglePageMode()) {
+              if (this.isPagedMode()) {
                 this.stepReaderPage(this.readerSettings.mode === 'single-rtl' ? -1 : 1);
               } else {
                 window.scrollBy({ top: Math.round(window.innerHeight * 0.82), behavior: 'smooth' });
@@ -4766,7 +5516,7 @@ class KhoTruyen {
         return;
       }
 
-      if (isReaderActive && this.isSinglePageMode() && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      if (isReaderActive && this.isPagedMode() && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
         e.preventDefault();
         if (e.key === 'ArrowLeft') {
